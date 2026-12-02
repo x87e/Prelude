@@ -1,0 +1,1274 @@
+<!-- ===== MainWindow.xaml =====
+   
+  The main "Prelude Local Model Runner" window.
+
+  Layout (top to bottom):
+    title_bar                 : custom dark title bar (icon, title, min/max/close)
+    main_panel
+      compact_header          : app_logo on the left, spanning both rows; on the right:
+        toolbar_row           :   model_selector | web_access | broadcast_model | separator | open_model_chat | run_model
+        advanced_settings     :   toggle bar under the toolbar that expands / collapses the window
+      advanced_settings_panel_host : area revealed when expanded: navigation rail + settings pages
+
+  Notes
+    * The compact height is measured from the controls in MainWindow.xaml.vb (not with
+      SizeToContent, which wrongly adds the height of the standard title bar that
+      WindowChrome has removed). That height is then locked and used to calculate
+      the expanded height (4 x compact).
+    * WindowChrome removes the standard Windows title bar so a dark custom one can be drawn.
+      GlassFrameThickness="0": no glass / DWM frame inside the window - the background is
+      always the theme's solid colour, drawn the standard WPF way on every PC.
+    * Colours/sizes come from Themes/DarkTheme.xaml (the StaticResource names).
+-->
+<Window x:Class="MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:PreludeWebRunner"
+        x:Name="main_window"
+        Title="Prelude Local Model Runner"
+        Icon="Assets/app_icon.ico"
+        WindowStartupLocation="Manual"
+        ResizeMode="CanResize"
+        MinWidth="{StaticResource WindowMinimumWidth}"
+        Background="{DynamicResource FallbackWindowBackgroundBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}"
+        FontFamily="{StaticResource UiFontFamily}"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True">
+
+    <!-- Custom window frame.
+         CaptionHeight       : the strip at the top you can drag the window by (same height as title_bar).
+         ResizeBorderThickness: Left,Top,Right,Bottom grab zones. Only left/right, because the height
+                                is fixed (compact or expanded) and is controlled by advanced_settings.
+         GlassFrameThickness 0: no glass frame - the window is always solid (no Mica / blur / transparency).
+         UseAeroCaptionButtons False: don't use Windows' own min/max/close; ours are drawn in title_bar. -->
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="{StaticResource TitleBarHeight}"
+                      ResizeBorderThickness="6,0,6,0"
+                      GlassFrameThickness="0"
+                      CornerRadius="0"
+                      UseAeroCaptionButtons="False" />
+    </WindowChrome.WindowChrome>
+
+    <!-- Outer border: draws a 1-DIP outline on Windows 10 (thickness set in code; Windows 11 draws its own).
+         Its Margin is also adjusted in code when maximised, so nothing is cut off at the screen edges. -->
+    <Border x:Name="window_outline"
+            BorderBrush="{DynamicResource WindowOutlineBrush}"
+            BorderThickness="0">
+
+        <Grid x:Name="window_layout">
+            <Grid.RowDefinitions>
+                <!-- Row 0: title bar -->
+                <RowDefinition Height="Auto" />
+                <!-- Row 1: everything else -->
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <!-- =========================================================
+                 TITLE BAR
+                 ========================================================= -->
+            <Grid x:Name="title_bar"
+                  Grid.Row="0"
+                  Height="{StaticResource TitleBarHeight}"
+                  Background="{DynamicResource TitleBarTintBrush}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />  <!-- small app icon -->
+                    <ColumnDefinition Width="*" />     <!-- window title text -->
+                    <ColumnDefinition Width="Auto" />  <!-- min / max / close -->
+                </Grid.ColumnDefinitions>
+
+                <!-- Small llama icon (placeholder cropped from the mockup) -->
+                <Image x:Name="title_bar_icon"
+                       Grid.Column="0"
+                       Source="Assets/title_icon.png"
+                       Height="{StaticResource TitleBarIconHeight}"
+                       Margin="{StaticResource TitleBarIconMargin}"
+                       VerticalAlignment="Center"
+                       RenderOptions.BitmapScalingMode="HighQuality" />
+
+                <!-- Window title (bound to the Window's Title property so it only needs changing in one place),
+                     then the model-loading percentage, shown only while a model loads
+                     (e.g. "Loading Qwen3 8B Q4_K_M... 42%"; updated in MainWindow.Server.vb). -->
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock x:Name="title_bar_text"
+                               Text="{Binding Title, RelativeSource={RelativeSource AncestorType=Window}}"
+                               FontSize="{StaticResource TitleBarFontSize}"
+                               Foreground="{DynamicResource TextPrimaryBrush}"
+                               VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="title_bar_loading_text"
+                               FontSize="{StaticResource TitleBarFontSize}"
+                               Foreground="{DynamicResource TextSecondaryBrush}"
+                               Margin="{StaticResource TitleBarStatusMargin}"
+                               VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis"
+                               Visibility="Collapsed" />
+                </StackPanel>
+
+                <!-- Caption buttons. Glyphs: E921 = minimise, E922 = maximise (E923 = restore, swapped in code), E8BB = close -->
+                <StackPanel x:Name="caption_buttons"
+                            Grid.Column="2"
+                            Orientation="Horizontal">
+                    <Button x:Name="minimize_window"
+                            Style="{StaticResource CaptionButtonStyle}"
+                            Content="&#xE921;"
+                            ToolTip="Minimise"
+                            AutomationProperties.Name="Minimise" />
+                    <Button x:Name="maximize_restore_window"
+                            Style="{StaticResource CaptionButtonStyle}"
+                            Content="&#xE922;"
+                            ToolTip="Maximise"
+                            AutomationProperties.Name="Maximise" />
+                    <Button x:Name="close_window"
+                            Style="{StaticResource CaptionCloseButtonStyle}"
+                            Content="&#xE8BB;"
+                            ToolTip="Close"
+                            AutomationProperties.Name="Close" />
+                </StackPanel>
+            </Grid>
+
+            <!-- =========================================================
+                 MAIN PANEL
+                 ========================================================= -->
+            <Grid x:Name="main_panel"
+                  Grid.Row="1"
+                  Background="{DynamicResource MainPanelTintBrush}">
+                <Grid x:Name="main_panel_content" Margin="{StaticResource MainPanelPadding}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />  <!-- compact_header: logo, toolbar row, advanced_settings bar -->
+                        <RowDefinition Height="*" />     <!-- expandable advanced settings area -->
+                    </Grid.RowDefinitions>
+
+                    <!-- ===================================================
+                         COMPACT HEADER  (layout from "compact - new-layout.png")
+
+                           [ logo ]  model_selector | web | broadcast | chat | Run
+                           [ logo ]
+                           [ logo ]  [            Advanced Settings             ]
+
+                         The logo spans both rows on the left. The toolbar row
+                         and the advanced_settings bar share the right-hand
+                         column, so the bar lines up with the dropdown's left
+                         edge and the Run button's right edge.
+                         =================================================== -->
+                    <Grid x:Name="compact_header" Grid.Row="0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />  <!-- 0: app_logo (both rows) -->
+                            <ColumnDefinition Width="*" />     <!-- 1: toolbar row / advanced_settings bar -->
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />    <!-- 0: toolbar_row -->
+                            <RowDefinition Height="Auto" />    <!-- 1: advanced_settings bar -->
+                        </Grid.RowDefinitions>
+
+                        <!-- Large greyscale llama logo (replace Assets/app_logo.png to change it).
+                             The Canvas is as wide as the logo but has no height, centred on both rows; the
+                             logo hangs from it, centred, so it can be taller than the rows without making
+                             them taller. (A Canvas never clips what it holds.) -->
+                        <Canvas x:Name="app_logo_holder"
+                                Grid.Column="0"
+                                Grid.Row="0"
+                                Grid.RowSpan="2"
+                                Width="{StaticResource AppLogoWidth}"
+                                Height="0"
+                                Margin="{StaticResource AppLogoMargin}"
+                                VerticalAlignment="Center">
+                            <Image x:Name="app_logo"
+                                   Canvas.Left="0"
+                                   Canvas.Top="{StaticResource AppLogoCanvasTop}"
+                                   Source="Assets/app_logo.png"
+                                   Width="{StaticResource AppLogoWidth}"
+                                   Height="{StaticResource AppLogoHeight}"
+                                   Stretch="Uniform"
+                                   RenderOptions.BitmapScalingMode="HighQuality" />
+                        </Canvas>
+
+                        <!-- ===================================================
+                             TOOLBAR ROW
+                             The model_selector column is "*" so it absorbs any
+                             extra width when the window is resized; everything
+                             else keeps its natural size.
+                             =================================================== -->
+                        <Grid x:Name="toolbar_row"
+                              Grid.Column="1"
+                              Grid.Row="0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />     <!-- 0: model_selector (stretches) -->
+                                <ColumnDefinition Width="Auto" />  <!-- 1: web_access -->
+                                <ColumnDefinition Width="Auto" />  <!-- 2: broadcast_model -->
+                                <ColumnDefinition Width="Auto" />  <!-- 3: toolbar_separator -->
+                                <ColumnDefinition Width="Auto" />  <!-- 4: open_model_chat -->
+                                <ColumnDefinition Width="Auto" />  <!-- 5: run_model -->
+                            </Grid.ColumnDefinitions>
+
+                            <!-- Model picker. Filled in code (MainWindow.Engine.vb) with the .gguf files
+                                 found in the models folder; the tooltip shows the selected file's path. -->
+                            <ComboBox x:Name="model_selector"
+                                      Grid.Column="0"
+                                      Style="{StaticResource ModelSelectorStyle}"
+                                      Margin="{StaticResource ModelSelectorMargin}"
+                                      ToolTip="Choose a model"
+                                      AutomationProperties.Name="Model">
+                                <!-- Each model is its name, as before. Models with a vision file next to them also get a small
+                                     eye at the right of their row - in the open list only; the closed box shows just the name,
+                                     exactly as it did, so nothing in the main window moves or resizes. -->
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />     <!-- model name -->
+                                                <ColumnDefinition Width="Auto" />  <!-- vision eye -->
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="{Binding DisplayName}" />
+                                            <TextBlock x:Name="vision_tag"
+                                                       Grid.Column="1"
+                                                       Text="{StaticResource GlyphVision}"
+                                                       FontFamily="{StaticResource IconFontFamily}"
+                                                       FontSize="{StaticResource VisionTagGlyphFontSize}"
+                                                       Foreground="{DynamicResource TextSecondaryBrush}"
+                                                       Margin="{StaticResource VisionTagMargin}"
+                                                       VerticalAlignment="Center"
+                                                       ToolTip="Has a vision file (mmproj): this model can see images"
+                                                       Visibility="Collapsed" />
+                                        </Grid>
+                                        <DataTemplate.Triggers>
+                                            <!-- Show the eye for models with a vision file... -->
+                                            <DataTrigger Binding="{Binding HasVisionProjector}" Value="True">
+                                                <Setter TargetName="vision_tag" Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                            <!-- ...but never in the closed box: only rows of the open list sit inside a ComboBoxItem. -->
+                                            <DataTrigger Binding="{Binding RelativeSource={RelativeSource AncestorType=ComboBoxItem}}" Value="{x:Null}">
+                                                <Setter TargetName="vision_tag" Property="Visibility" Value="Collapsed" />
+                                            </DataTrigger>
+                                        </DataTemplate.Triggers>
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+
+                            <!-- Web access on/off (a ToggleButton: stays lit while on). Globe glyph from the theme.
+                                 Handled in MainWindow.WebAccess.vb. -->
+                            <ToggleButton x:Name="web_access"
+                                          Grid.Column="1"
+                                          Style="{StaticResource ToolbarIconToggleStyle}"
+                                          Margin="{StaticResource ToolbarButtonGapMargin}"
+                                          Content="{StaticResource GlyphWebAccess}"
+                                          ToolTip="Web access is off - click to let the model search the web"
+                                          AutomationProperties.Name="Web access" />
+
+                            <!-- Broadcast on/off (a ToggleButton: stays lit while on). Antenna glyph from the theme.
+                                 Handled in MainWindow.Broadcast.vb. -->
+                            <ToggleButton x:Name="broadcast_model"
+                                          Grid.Column="2"
+                                          Style="{StaticResource ToolbarIconToggleStyle}"
+                                          Content="{StaticResource GlyphBroadcast}"
+                                          ToolTip="Broadcast is off - click to share the model with other devices on your network"
+                                          AutomationProperties.Name="Broadcast model" />
+
+                            <!-- Thin vertical divider -->
+                            <Rectangle x:Name="toolbar_separator"
+                                       Grid.Column="3"
+                                       Width="{StaticResource ToolbarSeparatorWidth}"
+                                       Height="{StaticResource ToolbarSeparatorHeight}"
+                                       Fill="{DynamicResource ToolbarSeparatorBrush}"
+                                       Margin="{StaticResource ToolbarSeparatorMargin}"
+                                       VerticalAlignment="Center" />
+
+                            <!-- Open the running model's chat page in the browser (was "Quick settings").
+                                 Disabled until a model has finished loading; enabled/disabled in MainWindow.Server.vb. -->
+                            <Button x:Name="open_model_chat"
+                                    Grid.Column="4"
+                                    Style="{StaticResource ToolbarIconButtonStyle}"
+                                    Margin="{StaticResource ToolbarButtonGapMargin}"
+                                    Content="{StaticResource GlyphChat}"
+                                    IsEnabled="False"
+                                    ToolTip="Open chat in your browser (available once a model is running)"
+                                    ToolTipService.ShowOnDisabled="True"
+                                    AutomationProperties.Name="Open model chat" />
+
+                            <!-- Run the selected model. Icon and label are named so code can later swap them (e.g. to "Stop"). -->
+                            <Button x:Name="run_model"
+                                    Grid.Column="5"
+                                    Style="{StaticResource RunButtonStyle}"
+                                    ToolTip="Run the selected model"
+                                    AutomationProperties.Name="Run model">
+                                <StackPanel x:Name="run_model_content" Orientation="Horizontal">
+                                    <!-- &#xE768; = Play glyph -->
+                                    <TextBlock x:Name="run_model_icon"
+                                               Text="&#xE768;"
+                                               Foreground="{DynamicResource RunButtonIconBrush}"
+                                               FontFamily="{StaticResource IconFontFamily}"
+                                               FontSize="{StaticResource RunButtonGlyphFontSize}"
+                                               Margin="{StaticResource RunButtonGlyphMargin}"
+                                               VerticalAlignment="Center" />
+                                    <TextBlock x:Name="run_model_label"
+                                               Text="Run"
+                                               VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+
+                        <!-- ===================================================
+                             ADVANCED SETTINGS BAR
+                             A ToggleButton: IsChecked = expanded.
+                             The chevron is rotated 0 -> 180 degrees in code,
+                             in step with the window's expand/collapse.
+                             =================================================== -->
+                        <ToggleButton x:Name="advanced_settings"
+                                      Grid.Row="1"
+                                      Grid.Column="1"
+                                      Style="{StaticResource AdvancedSettingsButtonStyle}"
+                                      Margin="{StaticResource AdvancedSettingsButtonMargin}"
+                                      ToolTip="Show or hide advanced settings"
+                                      AutomationProperties.Name="Advanced settings">
+                            <StackPanel x:Name="advanced_settings_content" Orientation="Horizontal">
+                                <!-- &#xE70D; = ChevronDown glyph -->
+                                <TextBlock x:Name="advanced_settings_chevron"
+                                           Text="&#xE70D;"
+                                           FontFamily="{StaticResource IconFontFamily}"
+                                           FontSize="{StaticResource AdvancedSettingsGlyphFontSize}"
+                                           FontWeight="Normal"
+                                           Margin="{StaticResource AdvancedSettingsGlyphMargin}"
+                                           VerticalAlignment="Center"
+                                           RenderTransformOrigin="0.5,0.5">
+                                    <TextBlock.RenderTransform>
+                                        <RotateTransform x:Name="advanced_settings_chevron_rotation" Angle="0" />
+                                    </TextBlock.RenderTransform>
+                                </TextBlock>
+                                <TextBlock x:Name="advanced_settings_label"
+                                           Text="Advanced Settings"
+                                           VerticalAlignment="Center" />
+                            </StackPanel>
+                        </ToggleButton>
+                    </Grid>
+
+                    <!-- ===================================================
+                         EXPANDABLE ADVANCED SETTINGS AREA
+                         The window is resized to full height in one step, then
+                         the panel slides down from under the bar using
+                         advanced_settings_panel_slide (a TranslateTransform
+                         animated in code). The host clips the panel so it is
+                         hidden while it sits "above" its final position.
+                         Collapsed until first expanded so it doesn't affect
+                         the compact height measurement.
+                         =================================================== -->
+                    <Grid x:Name="advanced_settings_panel_host"
+                          Grid.Row="1"
+                          ClipToBounds="True"
+                          Visibility="Collapsed">
+                        <Grid x:Name="advanced_settings_panel"
+                              VerticalAlignment="Top"
+                              Margin="{StaticResource AdvancedSettingsPanelMargin}">
+                            <Grid.RenderTransform>
+                                <!-- Y offset: negative = slid up out of view, 0 = fully shown -->
+                                <TranslateTransform x:Name="advanced_settings_panel_slide" Y="0" />
+                            </Grid.RenderTransform>
+                            <!-- =============================================
+                                 ADVANCED SETTINGS BODY
+                                 Settings pages fill the area; the navigation rail
+                                 sits on top of their left edge. When the rail opens
+                                 it overlays the pages (they don't move).
+                                 ============================================= -->
+                            <Grid x:Name="advanced_settings_body">
+
+                                <!-- ===== SETTINGS PAGES (one visible at a time, chosen by the rail) =====
+                                     DataContext is set in code to the current LaunchSettings,
+                                     so "{Binding Temperature}" etc. read/write those values. -->
+                                <Grid x:Name="settings_pages" Margin="{StaticResource SettingsPagesMargin}">
+
+                                    <!-- ===================== 1. MODEL PRESETS ===================== -->
+                                    <ScrollViewer x:Name="page_presets" VerticalScrollBarVisibility="Auto" Focusable="False">
+                                        <StackPanel Margin="0,0,12,12">
+                                            <TextBlock Style="{StaticResource PageTitleTextStyle}" Text="Model Presets" />
+                                            <TextBlock Style="{StaticResource PageDescriptionTextStyle}"
+                                                       Text="Start here: fill in the recommended settings for your model, then fine-tune anything on the following pages. Built-in presets only change sampling, penalty, context and chat-template values - never your hardware settings. Your own profiles keep everything: system prompt, hardware and all the rest." />
+
+                                            <Border Style="{StaticResource SettingsGroupStyle}">
+                                                <StackPanel>
+                                                    <!-- Lists "Custom", then the user's saved profiles, then the built-in families (PresetChoice entries). -->
+                                                    <local:SettingRow Label="Model family or profile"
+                                                                      Description="Custom = your current settings. Your saved profiles are listed next, then the built-in families. Picked automatically when the selected model is recognised.">
+                                                        <ComboBox x:Name="preset_family_selector" Style="{StaticResource SettingComboBoxStyle}" />
+                                                    </local:SettingRow>
+                                                    <!-- Only shown for built-in families (profiles and Custom have no Chat / Coding versions). -->
+                                                    <local:SettingRow x:Name="preset_use_row" Label="Use for"
+                                                                      Description="Chat for conversation and writing, Coding for programming help.">
+                                                        <!-- Two-way switch: Chat | Coding -->
+                                                        <Border Background="{DynamicResource ControlBackgroundBrush}"
+                                                                BorderBrush="{DynamicResource ControlBorderBrush}"
+                                                                BorderThickness="{StaticResource ControlBorderThickness}"
+                                                                CornerRadius="{StaticResource ControlCornerRadius}">
+                                                            <Grid>
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="*" />
+                                                                    <ColumnDefinition Width="*" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <RadioButton x:Name="preset_use_chat" Grid.Column="0" GroupName="preset_use"
+                                                                             Style="{StaticResource SegmentedOptionStyle}" Content="Chat" IsChecked="True" />
+                                                                <RadioButton x:Name="preset_use_coding" Grid.Column="1" GroupName="preset_use"
+                                                                             Style="{StaticResource SegmentedOptionStyle}" Content="Coding" />
+                                                            </Grid>
+                                                        </Border>
+                                                    </local:SettingRow>
+                                                </StackPanel>
+                                            </Border>
+
+                                            <TextBlock x:Name="preset_preview_header" Style="{StaticResource GroupHeaderTextStyle}" Text="What will be set" />
+                                            <Border Style="{StaticResource SettingsGroupStyle}" Padding="{StaticResource SettingRowPadding}">
+                                                <StackPanel>
+                                                    <TextBlock x:Name="preset_preview_text" Style="{StaticResource StatusTextStyle}"
+                                                               Foreground="{DynamicResource TextPrimaryBrush}" />
+                                                    <TextBlock x:Name="preset_notes_text" Style="{StaticResource StatusTextStyle}" Margin="0,8,0,0" />
+                                                    <TextBlock x:Name="preset_source_text" Style="{StaticResource StatusTextStyle}" Margin="0,4,0,0"
+                                                               Foreground="{DynamicResource TextMutedBrush}" />
+                                                </StackPanel>
+                                            </Border>
+
+                                            <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                                                <!-- "Apply preset" for a family, "Load profile" for a profile; hidden for Custom (already loaded). -->
+                                                <Button x:Name="apply_preset" Style="{StaticResource PrimaryActionButtonStyle}" Content="Apply preset" Margin="0,0,8,0" />
+                                                <Button x:Name="reset_all_settings" Style="{StaticResource SecondaryButtonStyle}"
+                                                        Content="Reset everything to llama.cpp defaults" />
+                                            </StackPanel>
+                                            <TextBlock x:Name="preset_status_text" Style="{StaticResource StatusTextStyle}" Margin="0,8,0,0" />
+
+                                            <!-- ===== Your own model profiles (ModelProfile / ModelProfileStore) ===== -->
+                                            <TextBlock Style="{StaticResource GroupHeaderTextStyle}" Text="Save your settings as a profile" />
+                                            <Border Style="{StaticResource SettingsGroupStyle}">
+                                                <StackPanel>
+                                                    <local:SettingRow Label="Profile name"
+                                                                      Description="Saving under a new name makes a new profile; saving under an existing name updates it.">
+                                                        <TextBox x:Name="profile_name_text" />
+                                                    </local:SettingRow>
+                                                    <!-- Description is filled in from code with the selected model's file name. -->
+                                                    <local:SettingRow x:Name="profile_auto_use_row" Label="Use automatically for this model"
+                                                                      Description="Pick a model in the dropdown first.">
+                                                        <CheckBox x:Name="profile_auto_use_switch" Style="{StaticResource ToggleSwitchStyle}" />
+                                                    </local:SettingRow>
+                                                </StackPanel>
+                                            </Border>
+                                            <WrapPanel Orientation="Horizontal" Margin="0,12,0,0">
+                                                <Button x:Name="save_profile" Style="{StaticResource PrimaryActionButtonStyle}" Content="Save profile" Margin="0,0,8,8" />
+                                                <Button x:Name="delete_profile" Style="{StaticResource SecondaryButtonStyle}" Content="Delete profile" Margin="0,0,8,8"
+                                                        ToolTip="Deletes the profile selected above." />
+                                                <Button x:Name="export_profile" Style="{StaticResource SecondaryButtonStyle}" Content="Export..." Margin="0,0,8,8"
+                                                        ToolTip="Saves a copy of the profile selected above, to share or back up." />
+                                                <Button x:Name="import_profile" Style="{StaticResource SecondaryButtonStyle}" Content="Import..." Margin="0,0,8,8"
+                                                        ToolTip="Adds a profile from an exported file to the list above." />
+                                                <Button x:Name="show_profiles_file" Style="{StaticResource SecondaryButtonStyle}" Content="Show profiles file" Margin="0,0,8,8"
+                                                        ToolTip="Shows model-profiles.json - the one file that holds every profile you save - in File Explorer." />
+                                            </WrapPanel>
+                                            <TextBlock x:Name="profile_status_text" Style="{StaticResource StatusTextStyle}" Margin="0,0,0,0" />
+                                        </StackPanel>
+                                    </ScrollViewer>
+
+                                    <!-- ===================== 2. SYSTEM PROMPT ===================== -->
+                                    <ScrollViewer x:Name="page_system_prompt" VerticalScrollBarVisibility="Auto" Focusable="False" Visibility="Collapsed">
+                                        <StackPanel Margin="0,0,12,12">
+                                            <TextBlock Style="{StaticResource PageTitleTextStyle}" Text="System Prompt" />
+                                            <TextBlock Style="{StaticResource PageDescriptionTextStyle}"
+                                                       Text="Instructions the model follows in every chat, e.g. 'You are a concise, friendly coding assistant.' Leave empty for none." />
+                                            <TextBox x:Name="system_prompt_text"
+                                                     Style="{StaticResource MultilineTextBoxStyle}"
+                                                     Height="220"
+                                                     Text="{Binding SystemPrompt, UpdateSourceTrigger=PropertyChanged}" />
+                                            <TextBlock Style="{StaticResource StatusTextStyle}" Margin="0,10,0,0"
+                                                       Text="This becomes the default system message of llama-server's chat page. That page remembers its own settings in your browser, so if you change the prompt after using it, open the chat page's Settings and choose 'Reset to default' to pick up the new one." />
+                                        </StackPanel>
+                                    </ScrollViewer>
+
+                                    <!-- ===================== 3. HARDWARE & PERFORMANCE ===================== -->
+                                    <ScrollViewer x:Name="page_hardware" VerticalScrollBarVisibility="Auto" Focusable="False" Visibility="Collapsed">
+                                        <StackPanel Margin="0,0,12,12">
+                                            <TextBlock Style="{StaticResource PageTitleTextStyle}" Text="Hardware &amp; Performance" />
+                                            <TextBlock Style="{StaticResource PageDescriptionTextStyle}"
+                                                       Text="How much memory to use and where the model runs. Leave a box empty to use llama.cpp's default (shown in grey)." />
+
+                                            <Border Style="{StaticResource SettingsGroupStyle}">
+                                                <StackPanel>
+                                                    <local:SettingRow Label="Context size (tokens)"
+                                                                      Description="How much text the model can keep in mind. Bigger uses more RAM. 0 = the model's maximum. Typical: 4096 - 32768.">
+                                                        <local:NumberBox Value="{Binding ContextSize}" Minimum="0" Maximum="2097152" Increment="1024"
+                                                                         Placeholder="Default: model's setting" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="CPU threads"
+                                                                      Description="Threads used while writing the reply. Usually best set to your number of physical CPU cores.">
+                                                        <local:NumberBox Value="{Binding Threads}" Minimum="1" Maximum="512" Increment="1"
+                                                                         Placeholder="Default: automatic" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="GPU layers"
+                                                                      Description="How many model layers to put on the graphics card. Ignored by the CPU-only build.">
+                                                        <Grid>
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*" />
+                                                                <ColumnDefinition Width="96" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <ComboBox x:Name="gpu_layers_mode" Grid.Column="0" Style="{StaticResource SettingComboBoxStyle}"
+                                                                      SelectedValuePath="Tag" SelectedValue="{Binding GpuLayersMode}" Margin="0,0,6,0">
+                                                                <ComboBoxItem Tag="" Content="Default (auto)" />
+                                                                <ComboBoxItem Tag="auto" Content="Auto" />
+                                                                <ComboBoxItem Tag="all" Content="All layers" />
+                                                                <ComboBoxItem Tag="custom" Content="Set number" />
+                                                            </ComboBox>
+                                                            <!-- Only usable when "Set number" is chosen -->
+                                                            <local:NumberBox x:Name="gpu_layers_count" Grid.Column="1" Value="{Binding GpuLayers}"
+                                                                             Minimum="0" Maximum="999" Increment="1" Placeholder="Layers">
+                                                                <local:NumberBox.Style>
+                                                                    <Style TargetType="local:NumberBox">
+                                                                        <Setter Property="IsEnabled" Value="False" />
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding SelectedValue, ElementName=gpu_layers_mode}" Value="custom">
+                                                                                <Setter Property="IsEnabled" Value="True" />
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </local:NumberBox.Style>
+                                                            </local:NumberBox>
+                                                        </Grid>
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Flash attention"
+                                                                      Description="Faster, lighter attention when supported. Needed for a compressed V cache.">
+                                                        <ComboBox Style="{StaticResource SettingComboBoxStyle}" SelectedValuePath="Tag" SelectedValue="{Binding FlashAttention}">
+                                                            <ComboBoxItem Tag="" Content="Default (auto)" />
+                                                            <ComboBoxItem Tag="auto" Content="Auto" />
+                                                            <ComboBoxItem Tag="on" Content="On" />
+                                                            <ComboBoxItem Tag="off" Content="Off" />
+                                                        </ComboBox>
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Context memory type (K)"
+                                                                      Description="q8_0 roughly halves the memory the context uses, at a very small quality cost.">
+                                                        <ComboBox Style="{StaticResource SettingComboBoxStyle}" SelectedValuePath="Tag" SelectedValue="{Binding CacheTypeK}">
+                                                            <ComboBoxItem Tag="" Content="Default (f16)" />
+                                                            <ComboBoxItem Tag="f16" Content="f16" />
+                                                            <ComboBoxItem Tag="bf16" Content="bf16" />
+                                                            <ComboBoxItem Tag="q8_0" Content="q8_0" />
+                                                            <ComboBoxItem Tag="q5_1" Content="q5_1" />
+                                                            <ComboBoxItem Tag="q5_0" Content="q5_0" />
+                                                            <ComboBoxItem Tag="q4_1" Content="q4_1" />
+                                                            <ComboBoxItem Tag="q4_0" Content="q4_0" />
+                                                            <ComboBoxItem Tag="iq4_nl" Content="iq4_nl" />
+                                                            <ComboBoxItem Tag="f32" Content="f32" />
+                                                        </ComboBox>
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Context memory type (V)"
+                                                                      Description="As above for the V cache. Anything other than f16 needs flash attention.">
+                                                        <ComboBox Style="{StaticResource SettingComboBoxStyle}" SelectedValuePath="Tag" SelectedValue="{Binding CacheTypeV}">
+                                                            <ComboBoxItem Tag="" Content="Default (f16)" />
+                                                            <ComboBoxItem Tag="f16" Content="f16" />
+                                                            <ComboBoxItem Tag="bf16" Content="bf16" />
+                                                            <ComboBoxItem Tag="q8_0" Content="q8_0" />
+                                                            <ComboBoxItem Tag="q5_1" Content="q5_1" />
+                                                            <ComboBoxItem Tag="q5_0" Content="q5_0" />
+                                                            <ComboBoxItem Tag="q4_1" Content="q4_1" />
+                                                            <ComboBoxItem Tag="q4_0" Content="q4_0" />
+                                                            <ComboBoxItem Tag="iq4_nl" Content="iq4_nl" />
+                                                            <ComboBoxItem Tag="f32" Content="f32" />
+                                                        </ComboBox>
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Batch size"
+                                                                      Description="Tokens processed at once when reading your prompt. Higher can be faster but uses more memory.">
+                                                        <local:NumberBox Value="{Binding BatchSize}" Minimum="1" Maximum="65536" Increment="128" DefaultValue="2048" />
+                                                    </local:SettingRow>
+
+                                                    <ToggleButton x:Name="hardware_more_toggle" Style="{StaticResource MoreOptionsToggleStyle}"
+                                                                  Content="More hardware options (multi-GPU, MoE, memory)" />
+                                                    <StackPanel x:Name="hardware_more_options"
+                                                                Visibility="{Binding IsChecked, ElementName=hardware_more_toggle, Converter={StaticResource BooleanToVisibility}}">
+                                                        <local:SettingRow Label="Threads for prompt reading"
+                                                                          Description="Threads used while reading your prompt. Empty = same as CPU threads.">
+                                                            <local:NumberBox Value="{Binding ThreadsBatch}" Minimum="1" Maximum="512" Increment="1"
+                                                                             Placeholder="Default: same as threads" />
+                                                        </local:SettingRow>
+                                                        <local:SettingRow Label="Micro-batch size"
+                                                                          Description="Physical chunk size inside a batch.">
+                                                            <local:NumberBox Value="{Binding MicroBatchSize}" Minimum="1" Maximum="65536" Increment="64" DefaultValue="512" />
+                                                        </local:SettingRow>
+                                                        <local:SettingRow Label="MoE layers kept on CPU"
+                                                                          Description="Mixture-of-experts models: keep the expert weights of this many layers in system RAM to save GPU memory.">
+                                                            <local:NumberBox Value="{Binding CpuMoeLayers}" Minimum="0" Maximum="999" Increment="1" Placeholder="Default: none" />
+                                                        </local:SettingRow>
+                                                        <local:SettingRow Label="Multi-GPU split mode"
+                                                                          Description="Layer = each GPU holds whole layers (usual). Row = split each layer across GPUs.">
+                                                            <ComboBox Style="{StaticResource SettingComboBoxStyle}" SelectedValuePath="Tag" SelectedValue="{Binding SplitMode}">
+                                                                <ComboBoxItem Tag="" Content="Default (layer)" />
+                                                                <ComboBoxItem Tag="none" Content="None (one GPU)" />
+                                                                <ComboBoxItem Tag="layer" Content="Layer" />
+                                                                <ComboBoxItem Tag="row" Content="Row" />
+                                                            </ComboBox>
+                                                        </local:SettingRow>
+                                                        <local:SettingRow Label="Tensor split"
+                                                                          Description="Share of the model per GPU, comma-separated. e.g. 1,1 = two equal GPUs, 3,1 = 75% / 25%.">
+                                                            <TextBox Text="{Binding TensorSplit, UpdateSourceTrigger=PropertyChanged}" local:InputRestriction.Mode="NumberList" />
+                                                        </local:SettingRow>
+                                                        <local:SettingRow Label="Main GPU"
+                                                                          Description="Index of the GPU used for small tensors and scratch work (0 = first GPU).">
+                                                            <local:NumberBox Value="{Binding MainGpu}" Minimum="0" Maximum="16" Increment="1" DefaultValue="0" />
+                                                        </local:SettingRow>
+                                                        <local:SettingRow Label="Memory-map the model file"
+                                                                          Description="Loads faster and shares memory with Windows' file cache. Turn off if loading is slow from a network drive.">
+                                                            <CheckBox Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding UseMmap}" />
+                                                        </local:SettingRow>
+                                                        <local:SettingRow Label="Lock model in RAM"
+                                                                          Description="Stops Windows moving the model to the page file. Needs enough free RAM.">
+                                                            <CheckBox Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding UseMlock}" />
+                                                        </local:SettingRow>
+                                                        <local:SettingRow Label="Load vision projector"
+                                                                          Description="If an 'mmproj' vision file is in the same folder as the model, load it so the model can see images. Off = text only.">
+                                                            <CheckBox x:Name="load_vision_switch" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding LoadVisionProjector}" />
+                                                        </local:SettingRow>
+                                                        <!-- Filled in from code (MainWindow.Settings.vb, "Vision file") for the selected model;
+                                                             the description says which file will actually be loaded. -->
+                                                        <local:SettingRow x:Name="vision_file_row" Label="Vision file"
+                                                                          Description="Pick a model in the dropdown first.">
+                                                            <ComboBox x:Name="vision_file_selector" Style="{StaticResource SettingComboBoxStyle}" />
+                                                        </local:SettingRow>
+                                                    </StackPanel>
+                                                </StackPanel>
+                                            </Border>
+                                        </StackPanel>
+                                    </ScrollViewer>
+
+                                    <!-- ===================== 4. SAMPLING ===================== -->
+                                    <ScrollViewer x:Name="page_sampling" VerticalScrollBarVisibility="Auto" Focusable="False" Visibility="Collapsed">
+                                        <StackPanel Margin="0,0,12,12">
+                                            <TextBlock Style="{StaticResource PageTitleTextStyle}" Text="Sampling" />
+                                            <TextBlock Style="{StaticResource PageDescriptionTextStyle}"
+                                                       Text="How the model picks each next word: lower values = more focused and predictable, higher = more varied and creative." />
+                                            <Border Style="{StaticResource SettingsGroupStyle}">
+                                                <StackPanel>
+                                                    <local:SettingRow Label="Temperature"
+                                                                      Description="Randomness. 0 = always the most likely word. Usual range 0.6 - 1.0.">
+                                                        <local:NumberBox Value="{Binding Temperature}" Minimum="0" Maximum="5" Increment="0.05" DecimalPlaces="2" DefaultValue="0.8" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Top-K"
+                                                                      Description="Only consider the K most likely words. 0 = off. Usual: 20 - 40.">
+                                                        <local:NumberBox Value="{Binding TopK}" Minimum="0" Maximum="1000" Increment="1" DefaultValue="40" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Top-P"
+                                                                      Description="Only consider words until their combined chance reaches P. 1.0 = off. Usual: 0.9 - 0.95.">
+                                                        <local:NumberBox Value="{Binding TopP}" Minimum="0" Maximum="1" Increment="0.01" DecimalPlaces="2" DefaultValue="0.95" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Min-P"
+                                                                      Description="Drop words less than P x as likely as the best word. 0 = off. Usual: 0 - 0.05.">
+                                                        <local:NumberBox Value="{Binding MinP}" Minimum="0" Maximum="1" Increment="0.01" DecimalPlaces="2" DefaultValue="0.05" />
+                                                    </local:SettingRow>
+
+                                                    <ToggleButton x:Name="sampling_more_toggle" Style="{StaticResource MoreOptionsToggleStyle}"
+                                                                  Content="More sampling options (typical-P, XTC, Mirostat, dynamic temperature)" />
+                                                    <StackPanel x:Name="sampling_more_options"
+                                                                Visibility="{Binding IsChecked, ElementName=sampling_more_toggle, Converter={StaticResource BooleanToVisibility}}">
+                                                        <local:SettingRow Label="Typical-P" Description="Locally typical sampling. 1.0 = off.">
+                                                            <local:NumberBox Value="{Binding TypicalP}" Minimum="0" Maximum="1" Increment="0.01" DecimalPlaces="2" DefaultValue="1" />
+                                                        </local:SettingRow>
+                                                        <local:SettingRow Label="Top-n-sigma" Description="Keeps words within n standard deviations of the best. -1 = off.">
+                                                            <local:NumberBox Value="{Binding TopNSigma}" Minimum="-1" Maximum="10" Increment="0.1" DecimalPlaces="2" DefaultValue="-1" />
+                                                        </local:SettingRow>
+                                                        <local:SettingRow Label="XTC probability" Description="Chance of removing the most obvious words, for more creative text. 0 = off.">
+                                                            <local:NumberBox Value="{Binding XtcProbability}" Minimum="0" Maximum="1" Increment="0.05" DecimalPlaces="2" DefaultValue="0" />
+                                                        </local:SettingRow>
+                                                        <local:SettingRow Label="XTC threshold" Description="Words above this chance count as 'obvious' for XTC.">
+                                                            <local:NumberBox Value="{Binding XtcThreshold}" Minimum="0" Maximum="1" Increment="0.05" DecimalPlaces="2" DefaultValue="0.1" />
+                                                        </local:SettingRow>
+                                                        <local:SettingRow Label="Mirostat" Description="Keeps 'surprise' at a target level. Replaces Top-K / Top-P / typical when on.">
+                                                            <ComboBox Style="{StaticResource SettingComboBoxStyle}" SelectedValuePath="Tag" SelectedValue="{Binding Mirostat}">
+                                                                <ComboBoxItem Tag="" Content="Default (off)" />
+                                                                <ComboBoxItem Tag="0" Content="Off" />
+                                                                <ComboBoxItem Tag="1" Content="Mirostat" />
+                                                                <ComboBoxItem Tag="2" Content="Mirostat 2.0" />
+                                                            </ComboBox>
+                                                        </local:SettingRow>
+                                                        <local:SettingRow Label="Mirostat learning rate" Description="How quickly Mirostat adjusts (eta).">
+                                                            <local:NumberBox Value="{Binding MirostatLearningRate}" Minimum="0" Maximum="1" Increment="0.01" DecimalPlaces="2" DefaultValue="0.1" />
+                                                        </local:SettingRow>
+                                                        <local:SettingRow Label="Mirostat target entropy" Description="Target 'surprise' level (tau).">
+                                                            <local:NumberBox Value="{Binding MirostatEntropy}" Minimum="0" Maximum="20" Increment="0.5" DecimalPlaces="2" DefaultValue="5" />
+                                                        </local:SettingRow>
+                                                        <local:SettingRow Label="Dynamic temperature range" Description="Temperature varies by +/- this amount depending on certainty. 0 = off.">
+                                                            <local:NumberBox Value="{Binding DynamicTemperatureRange}" Minimum="0" Maximum="5" Increment="0.05" DecimalPlaces="2" DefaultValue="0" />
+                                                        </local:SettingRow>
+                                                        <local:SettingRow Label="Dynamic temperature exponent" Description="Shape of the dynamic temperature curve.">
+                                                            <local:NumberBox Value="{Binding DynamicTemperatureExponent}" Minimum="0" Maximum="10" Increment="0.1" DecimalPlaces="2" DefaultValue="1" />
+                                                        </local:SettingRow>
+                                                    </StackPanel>
+                                                </StackPanel>
+                                            </Border>
+                                        </StackPanel>
+                                    </ScrollViewer>
+
+                                    <!-- ===================== 5. REPETITION & PENALTIES ===================== -->
+                                    <ScrollViewer x:Name="page_penalties" VerticalScrollBarVisibility="Auto" Focusable="False" Visibility="Collapsed">
+                                        <StackPanel Margin="0,0,12,12">
+                                            <TextBlock Style="{StaticResource PageTitleTextStyle}" Text="Repetition &amp; Penalties" />
+                                            <TextBlock Style="{StaticResource PageDescriptionTextStyle}"
+                                                       Text="Discourage the model from repeating itself. Many modern models want these left off - presets set them as the model maker recommends." />
+                                            <Border Style="{StaticResource SettingsGroupStyle}">
+                                                <StackPanel>
+                                                    <local:SettingRow Label="Repeat penalty" Description="Penalises repeated phrases. 1.0 = off. Usual: 1.05 - 1.2 when used.">
+                                                        <local:NumberBox Value="{Binding RepeatPenalty}" Minimum="0" Maximum="3" Increment="0.05" DecimalPlaces="2" DefaultValue="1" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Repeat look-back" Description="How many recent tokens the repeat penalty checks. 0 = off, -1 = whole context.">
+                                                        <local:NumberBox Value="{Binding RepeatLastN}" Minimum="-1" Maximum="131072" Increment="16" DefaultValue="64" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Presence penalty" Description="Flat penalty for any word already used. 0 = off. Usual: 0 - 1.5.">
+                                                        <local:NumberBox Value="{Binding PresencePenalty}" Minimum="-2" Maximum="2" Increment="0.1" DecimalPlaces="2" DefaultValue="0" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Frequency penalty" Description="Penalty that grows the more often a word is used. 0 = off.">
+                                                        <local:NumberBox Value="{Binding FrequencyPenalty}" Minimum="-2" Maximum="2" Increment="0.1" DecimalPlaces="2" DefaultValue="0" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="DRY strength" Description="'Don't Repeat Yourself' sampler - stops long repeated passages. 0 = off. Usual: 0 - 0.8.">
+                                                        <local:NumberBox Value="{Binding DryMultiplier}" Minimum="0" Maximum="5" Increment="0.1" DecimalPlaces="2" DefaultValue="0" />
+                                                    </local:SettingRow>
+
+                                                    <ToggleButton x:Name="penalties_more_toggle" Style="{StaticResource MoreOptionsToggleStyle}"
+                                                                  Content="More DRY options" />
+                                                    <StackPanel x:Name="penalties_more_options"
+                                                                Visibility="{Binding IsChecked, ElementName=penalties_more_toggle, Converter={StaticResource BooleanToVisibility}}">
+                                                        <local:SettingRow Label="DRY base" Description="How sharply the DRY penalty grows with repeat length.">
+                                                            <local:NumberBox Value="{Binding DryBase}" Minimum="1" Maximum="5" Increment="0.05" DecimalPlaces="2" DefaultValue="1.75" />
+                                                        </local:SettingRow>
+                                                        <local:SettingRow Label="DRY allowed length" Description="Repeats shorter than this many tokens are never penalised.">
+                                                            <local:NumberBox Value="{Binding DryAllowedLength}" Minimum="0" Maximum="100" Increment="1" DefaultValue="2" />
+                                                        </local:SettingRow>
+                                                        <local:SettingRow Label="DRY look-back" Description="How many recent tokens DRY checks. 0 = off, -1 = whole context.">
+                                                            <local:NumberBox Value="{Binding DryPenaltyLastN}" Minimum="-1" Maximum="131072" Increment="64" DefaultValue="-1" />
+                                                        </local:SettingRow>
+                                                    </StackPanel>
+                                                </StackPanel>
+                                            </Border>
+                                        </StackPanel>
+                                    </ScrollViewer>
+
+                                    <!-- ===================== 6. OUTPUT & CHAT TEMPLATE ===================== -->
+                                    <ScrollViewer x:Name="page_output" VerticalScrollBarVisibility="Auto" Focusable="False" Visibility="Collapsed">
+                                        <StackPanel Margin="0,0,12,12">
+                                            <TextBlock Style="{StaticResource PageTitleTextStyle}" Text="Output &amp; Chat Template" />
+                                            <TextBlock Style="{StaticResource PageDescriptionTextStyle}"
+                                                       Text="Reply length, repeatability and how conversations are formatted for the model." />
+                                            <Border Style="{StaticResource SettingsGroupStyle}">
+                                                <StackPanel>
+                                                    <local:SettingRow Label="Max reply length (tokens)" Description="-1 = no limit.">
+                                                        <local:NumberBox Value="{Binding MaxTokens}" Minimum="-1" Maximum="1048576" Increment="256" DefaultValue="-1" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Seed" Description="Same seed + same prompt = same reply. -1 = random every time.">
+                                                        <local:NumberBox Value="{Binding Seed}" Minimum="-1" Maximum="4294967295" Increment="1" DefaultValue="-1" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Ignore end-of-text" Description="Keep writing past the point the model would normally stop.">
+                                                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding IgnoreEos}" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Context shift" Description="When the context is full, forget the oldest text and carry on instead of stopping.">
+                                                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding ContextShift}" />
+                                                    </local:SettingRow>
+                                                </StackPanel>
+                                            </Border>
+
+                                            <TextBlock Style="{StaticResource GroupHeaderTextStyle}" Text="Chat template &amp; thinking" />
+                                            <Border Style="{StaticResource SettingsGroupStyle}">
+                                                <StackPanel>
+                                                    <local:SettingRow Label="Use the model's chat template" Description="Recommended for nearly all models (Jinja template stored in the model file).">
+                                                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding UseJinja}" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Thinking / reasoning" Description="Whether the model thinks before answering (models that support it).">
+                                                        <ComboBox Style="{StaticResource SettingComboBoxStyle}" SelectedValuePath="Tag" SelectedValue="{Binding Reasoning}">
+                                                            <ComboBoxItem Tag="" Content="Default (auto)" />
+                                                            <ComboBoxItem Tag="auto" Content="Auto" />
+                                                            <ComboBoxItem Tag="on" Content="On" />
+                                                            <ComboBoxItem Tag="off" Content="Off" />
+                                                        </ComboBox>
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Thinking budget (tokens)" Description="Most tokens the model may spend thinking. -1 = unlimited, 0 = no thinking.">
+                                                        <local:NumberBox Value="{Binding ReasoningBudget}" Minimum="-1" Maximum="1048576" Increment="256" DefaultValue="-1" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Template name override" Description="Force a built-in template such as chatml or llama3. Leave empty to use the model's own.">
+                                                        <TextBox Text="{Binding ChatTemplate, UpdateSourceTrigger=PropertyChanged}" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Template options (JSON)" ControlWidth="320"
+                                                                      Description="Extra values for the template, e.g. {&quot;enable_thinking&quot;:false}. Presets fill this in for models that use it.">
+                                                        <TextBox Style="{StaticResource MultilineTextBoxStyle}" Height="64"
+                                                                 FontFamily="{StaticResource MonoFontFamily}" FontSize="12"
+                                                                 Text="{Binding ChatTemplateKwargs, UpdateSourceTrigger=PropertyChanged}" />
+                                                    </local:SettingRow>
+                                                </StackPanel>
+                                            </Border>
+                                        </StackPanel>
+                                    </ScrollViewer>
+
+                                    <!-- ===================== WEB ACCESS ===================== -->
+                                    <ScrollViewer x:Name="page_web_access" VerticalScrollBarVisibility="Auto" Focusable="False" Visibility="Collapsed">
+                                        <StackPanel Margin="0,0,12,12">
+                                            <TextBlock Style="{StaticResource PageTitleTextStyle}" Text="Web Access" />
+                                            <TextBlock Style="{StaticResource PageDescriptionTextStyle}"
+                                                       Text="Lets the model search the web and read pages while it answers. Switch it on here or with the globe button beside the model list. Works with models that support tool calling, e.g. Qwen 3 / 3.5, Gemma 4, GLM, gpt-oss and Ornith." />
+
+                                            <Border Style="{StaticResource SettingsGroupStyle}">
+                                                <StackPanel>
+                                                    <local:SettingRow Label="Web Access"
+                                                                      Description="Give the model web search and page-reading tools. Applies when the model starts; a running model is restarted for you.">
+                                                        <CheckBox x:Name="web_access_switch" Style="{StaticResource ToggleSwitchStyle}" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Search provider"
+                                                                      Description="DuckDuckGo needs no account. Brave and SearXNG are more reliable for heavy use.">
+                                                        <ComboBox x:Name="web_search_provider_selector" Style="{StaticResource SettingComboBoxStyle}" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Brave Search API key" ControlWidth="320"
+                                                                      Description="Only used with Brave (free tier available from brave.com/search/api). Saved encrypted for your Windows account.">
+                                                        <TextBox x:Name="brave_api_key_text" FontFamily="{StaticResource MonoFontFamily}" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="SearXNG address" ControlWidth="320"
+                                                                      Description="Only used with SearXNG, e.g. http://127.0.0.1:8888. JSON output must be enabled in its settings.">
+                                                        <TextBox x:Name="searxng_url_text" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Results per search"
+                                                                      Description="More results give the model more to go on but use more of its context.">
+                                                        <local:NumberBox x:Name="web_max_results_box" Minimum="1" Maximum="10" Increment="1" DefaultValue="5" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Page text limit (characters)"
+                                                                      Description="Most text returned when the model reads a page. 8000 is roughly 2000 tokens.">
+                                                        <local:NumberBox x:Name="web_page_limit_box" Minimum="1000" Maximum="50000" Increment="1000" DefaultValue="8000" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Allow pages on my network"
+                                                                      Description="Let the model open addresses on this PC or your local network (router, NAS...). Off is safer.">
+                                                        <CheckBox x:Name="web_allow_private_switch" Style="{StaticResource ToggleSwitchStyle}" />
+                                                    </local:SettingRow>
+                                                </StackPanel>
+                                            </Border>
+
+                                            <TextBlock Style="{StaticResource GroupHeaderTextStyle}" Text="Try it (no model needed)" />
+                                            <Border Style="{StaticResource SettingsGroupStyle}" Padding="{StaticResource SettingRowPadding}">
+                                                <StackPanel>
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBox x:Name="web_test_query" Grid.Column="0" Text="llama.cpp latest release" Margin="0,0,8,0" />
+                                                        <Button x:Name="web_test_search" Grid.Column="1" Style="{StaticResource SecondaryButtonStyle}" Content="Test search" />
+                                                    </Grid>
+                                                    <TextBox x:Name="web_test_output" Style="{StaticResource LogTextBoxStyle}"
+                                                             TextWrapping="Wrap" HorizontalScrollBarVisibility="Disabled"
+                                                             Height="170" Margin="0,8,0,0" />
+                                                </StackPanel>
+                                            </Border>
+
+                                            <TextBlock Style="{StaticResource StatusTextStyle}" Margin="0,10,0,0"
+                                                       Text="How it works: when the model starts, llama-server launches PreludeWebRunner.exe in a windowless tool mode and offers its web_search and web_fetch_page tools to the model. Tool calls appear in the chat page. Needs a recent llama.cpp with tool-server support (--mcp-servers-config); if yours is too old, Prelude says so when the model starts and 'Check for updates' gets a newer one." />
+                                        </StackPanel>
+                                    </ScrollViewer>
+
+                                    <!-- ===================== BROADCAST ===================== -->
+                                    <ScrollViewer x:Name="page_broadcast" VerticalScrollBarVisibility="Auto" Focusable="False" Visibility="Collapsed">
+                                        <StackPanel Margin="0,0,12,12">
+                                            <TextBlock Style="{StaticResource PageTitleTextStyle}" Text="Broadcast" />
+                                            <TextBlock Style="{StaticResource PageDescriptionTextStyle}"
+                                                       Text="Share the running model with other devices on the same network, e.g. use it from another laptop in opencode, Pi or a browser. Prelude only runs on this PC; the other device just needs the address (and password)." />
+
+                                            <Border Style="{StaticResource SettingsGroupStyle}">
+                                                <StackPanel>
+                                                    <local:SettingRow Label="Broadcast on this network"
+                                                                      Description="Listen on all network adapters instead of only this PC. Applies when the model starts; a running model is restarted for you.">
+                                                        <CheckBox x:Name="broadcast_switch" Style="{StaticResource ToggleSwitchStyle}" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Require password"
+                                                                      Description="Other devices must send the password (as the API key). Strongly recommended - without it anyone on the network can use the model.">
+                                                        <CheckBox x:Name="broadcast_require_password_switch" Style="{StaticResource ToggleSwitchStyle}" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Password" ControlWidth="320"
+                                                                      Description="At least 4 characters, no spaces - e.g. 1234 for a quick test. Just type it here; Prelude passes it to llama-server for you. Saved encrypted for your Windows account.">
+                                                        <Grid>
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBox x:Name="broadcast_password_text" Grid.Column="0"
+                                                                     FontFamily="{StaticResource MonoFontFamily}"
+                                                                     local:InputRestriction.Mode="Password"
+                                                                     Margin="0,0,8,0" />
+                                                            <Button x:Name="broadcast_generate_password" Grid.Column="1"
+                                                                    Style="{StaticResource SecondaryButtonStyle}" Content="Generate" />
+                                                        </Grid>
+                                                    </local:SettingRow>
+                                                </StackPanel>
+                                            </Border>
+
+                                            <TextBlock Style="{StaticResource GroupHeaderTextStyle}" Text="Windows Firewall" />
+                                            <Border Style="{StaticResource SettingsGroupStyle}" Padding="{StaticResource SettingRowPadding}">
+                                                <StackPanel>
+                                                    <TextBlock Style="{StaticResource StatusTextStyle}"
+                                                               Text="Windows blocks incoming connections on networks set to Public (the safe choice on shared Wi-Fi). 'Allow through firewall' adds one narrow rule: only llama-server, only this port, only from devices on the same local network - and it works with the network left on Public. It also clears any rules Windows made for llama-server itself (a 'block' rule from its own prompt would otherwise win). Needs one administrator prompt. Re-add it if you change the port or llama.cpp folder." />
+                                                    <TextBlock x:Name="broadcast_firewall_status" Style="{StaticResource StatusTextStyle}"
+                                                               Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,8,0,0" />
+                                                    <WrapPanel Margin="0,10,0,0">
+                                                        <WrapPanel.Resources>
+                                                            <Style TargetType="Button" BasedOn="{StaticResource SecondaryButtonStyle}">
+                                                                <Setter Property="Margin" Value="0,0,8,8" />
+                                                            </Style>
+                                                        </WrapPanel.Resources>
+                                                        <Button x:Name="broadcast_add_firewall_rule" Content="Allow through firewall" />
+                                                        <Button x:Name="broadcast_remove_firewall_rule" Content="Remove firewall rule" />
+                                                        <Button x:Name="broadcast_open_firewall" Content="Windows Firewall settings" />
+                                                    </WrapPanel>
+                                                </StackPanel>
+                                            </Border>
+
+                                            <TextBlock Style="{StaticResource GroupHeaderTextStyle}" Text="Connect from another device" />
+                                            <Border Style="{StaticResource SettingsGroupStyle}" Padding="{StaticResource SettingRowPadding}">
+                                                <StackPanel>
+                                                    <TextBlock x:Name="broadcast_status_text" Style="{StaticResource StatusTextStyle}"
+                                                               Foreground="{DynamicResource TextPrimaryBrush}" />
+                                                    <!-- Filled in code: addresses, base URL, API key, model name -->
+                                                    <TextBox x:Name="broadcast_connection_details" Style="{StaticResource LogTextBoxStyle}"
+                                                             TextWrapping="Wrap" HorizontalScrollBarVisibility="Disabled"
+                                                             Height="150" Margin="0,8,0,0" />
+                                                    <WrapPanel Margin="0,10,0,0">
+                                                        <WrapPanel.Resources>
+                                                            <Style TargetType="Button" BasedOn="{StaticResource SecondaryButtonStyle}">
+                                                                <Setter Property="Margin" Value="0,0,8,8" />
+                                                            </Style>
+                                                        </WrapPanel.Resources>
+                                                        <Button x:Name="broadcast_copy_base_url" Content="Copy API address" />
+                                                        <Button x:Name="broadcast_copy_password" Content="Copy password" />
+                                                        <Button x:Name="broadcast_refresh_addresses" Content="Refresh addresses" />
+                                                    </WrapPanel>
+                                                </StackPanel>
+                                            </Border>
+
+                                            <TextBlock Style="{StaticResource StatusTextStyle}" Margin="0,10,0,0"
+                                                       Text="Good to know: the connection is not encrypted (plain HTTP). On shared Wi-Fi, someone technically minded on the same network could in principle see prompts, replies or the password, so keep Broadcast off when you're not using it. Some shared Wi-Fi blocks devices from reaching each other ('client isolation'); if the other laptop still can't connect with the firewall rule added, that is the likely cause. Add the firewall rule before broadcasting the first time so Windows doesn't show its own prompt. If it does, whichever button you click, press 'Allow through firewall' again afterwards - it clears Windows' own llama-server rules (including any 'block' rule) and re-adds Prelude's." />
+                                        </StackPanel>
+                                    </ScrollViewer>
+
+                                    <!-- ===================== APPLICATION (Prelude's own settings + Server Log) =====================
+                                         Every option here is saved to app-settings.json as soon as it changes and applies
+                                         straight away (handled in MainWindow.Application.vb / MainWindow.Tray.vb).
+                                         The Server Log is the last section on this page. -->
+                                    <ScrollViewer x:Name="page_application" VerticalScrollBarVisibility="Auto" Focusable="False" Visibility="Collapsed">
+                                        <StackPanel Margin="0,0,12,12">
+                                            <TextBlock Style="{StaticResource PageTitleTextStyle}" Text="Application" />
+                                            <DockPanel Margin="0,0,0,14" LastChildFill="True">
+                                                <Button x:Name="app_jump_to_server_log" DockPanel.Dock="Right" VerticalAlignment="Top"
+                                                        Style="{StaticResource SecondaryButtonStyle}" Margin="12,0,0,0"
+                                                        Content="Go to Server Log" />
+                                                <TextBlock Style="{StaticResource PageDescriptionTextStyle}" Margin="0"
+                                                           Text="How Prelude itself behaves on this PC. Changes are saved and applied straight away. The Server Log is at the bottom of this page." />
+                                            </DockPanel>
+
+                                            <!-- ===== Startup & closing ===== -->
+                                            <TextBlock Style="{StaticResource GroupHeaderTextStyle}" Text="Startup &amp; closing" Margin="2,0,0,6" />
+                                            <Border Style="{StaticResource SettingsGroupStyle}">
+                                                <StackPanel>
+                                                    <local:SettingRow Label="Start with Windows"
+                                                                      Description="Open Prelude automatically when you sign in to Windows.">
+                                                        <CheckBox x:Name="app_start_with_windows_switch" Style="{StaticResource ToggleSwitchStyle}" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Start minimised"
+                                                                      Description="When started with Windows, open minimised (straight to the system tray if 'Minimise to the system tray' is on).">
+                                                        <CheckBox x:Name="app_start_minimised_switch" Style="{StaticResource ToggleSwitchStyle}" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Load the last model on start-up"
+                                                                      Description="Runs the last selected model as soon as Prelude opens. With Start with Windows and Broadcast on, this PC becomes a ready-to-use model server.">
+                                                        <CheckBox x:Name="app_load_last_model_switch" Style="{StaticResource ToggleSwitchStyle}" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="When the window is closed"
+                                                                      Description="Exit always unloads the model. Keeping Prelude in the tray keeps the model loaded until you choose Exit from the tray icon.">
+                                                        <ComboBox x:Name="app_close_behaviour_selector" Style="{StaticResource SettingComboBoxStyle}"
+                                                                  DisplayMemberPath="DisplayName" SelectedValuePath="Id" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Ask before exiting while a model runs"
+                                                                      Description="Asks first, so a model isn't unloaded by accident.">
+                                                        <CheckBox x:Name="app_confirm_exit_switch" Style="{StaticResource ToggleSwitchStyle}" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Remember window position"
+                                                                      Description="Re-open where you left it, at the same width and on the same Advanced Settings section. Off = centred, at the smallest width that fits everything.">
+                                                        <CheckBox x:Name="app_remember_window_switch" Style="{StaticResource ToggleSwitchStyle}" />
+                                                    </local:SettingRow>
+                                                </StackPanel>
+                                            </Border>
+
+                                            <!-- ===== System tray ===== -->
+                                            <TextBlock Style="{StaticResource GroupHeaderTextStyle}" Text="System tray &amp; notifications" />
+                                            <Border Style="{StaticResource SettingsGroupStyle}">
+                                                <StackPanel>
+                                                    <local:SettingRow Label="Minimise to the system tray"
+                                                                      Description="Minimising hides Prelude from the taskbar. Click the llama icon by the clock to bring it back; right-click it for Run / Stop, Open chat, Web Access, Broadcast and Exit.">
+                                                        <CheckBox x:Name="app_minimise_to_tray_switch" Style="{StaticResource ToggleSwitchStyle}" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Notifications"
+                                                                      Description="A Windows notification when a model finishes loading, stops unexpectedly, is stopped for being idle, or a llama.cpp update is found - only while Prelude isn't the window you're using.">
+                                                        <CheckBox x:Name="app_notifications_switch" Style="{StaticResource ToggleSwitchStyle}" />
+                                                    </local:SettingRow>
+                                                </StackPanel>
+                                            </Border>
+
+                                            <!-- ===== While a model runs ===== -->
+                                            <TextBlock Style="{StaticResource GroupHeaderTextStyle}" Text="While a model runs" />
+                                            <Border Style="{StaticResource SettingsGroupStyle}">
+                                                <StackPanel>
+                                                    <local:SettingRow Label="llama-server priority"
+                                                                      Description="Below normal keeps the rest of the PC responsive during long replies on the CPU. Above normal can make replies slightly faster when nothing else is running. Applies straight away.">
+                                                        <ComboBox x:Name="app_priority_selector" Style="{StaticResource SettingComboBoxStyle}"
+                                                                  DisplayMemberPath="DisplayName" SelectedValuePath="Id" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Keep this PC awake"
+                                                                      Description="Stops Windows going to sleep while a model is loaded (the screen can still turn off). Useful while broadcasting.">
+                                                        <CheckBox x:Name="app_keep_awake_switch" Style="{StaticResource ToggleSwitchStyle}" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Unload when idle (minutes)"
+                                                                      Description="Stops the model and frees its memory after it hasn't been used for this long. Blank or 0 = never.">
+                                                        <local:NumberBox x:Name="app_idle_stop_box" Minimum="0" Maximum="1440" Increment="5" DefaultValue="0" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Open the chat page when the model loads"
+                                                                      Description="Opens the chat automatically as soon as the model is ready.">
+                                                        <CheckBox x:Name="app_auto_open_chat_switch" Style="{StaticResource ToggleSwitchStyle}" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Open chat in your default browser"
+                                                                      Description="Off: chat opens in its own clean window (Microsoft Edge or Google Chrome app mode - no tabs or address bar). On: a normal tab in your default browser. If neither Edge nor Chrome is installed, your default browser is always used.">
+                                                        <CheckBox x:Name="app_chat_default_browser_switch" Style="{StaticResource ToggleSwitchStyle}" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="When a change needs a restart"
+                                                                      Description="Web Access and Broadcast changes only reach a running model when it restarts.">
+                                                        <ComboBox x:Name="app_restart_behaviour_selector" Style="{StaticResource SettingComboBoxStyle}"
+                                                                  DisplayMemberPath="DisplayName" SelectedValuePath="Id" />
+                                                    </local:SettingRow>
+                                                </StackPanel>
+                                            </Border>
+
+                                            <!-- ===== Appearance ===== -->
+                                            <TextBlock Style="{StaticResource GroupHeaderTextStyle}" Text="Appearance" />
+                                            <Border Style="{StaticResource SettingsGroupStyle}">
+                                                <StackPanel>
+                                                    <local:SettingRow Label="Theme"
+                                                                      Description="Prelude, Dark, Light, Cyber Magenta, Electric Cyan or Amber.">
+                                                        <ComboBox x:Name="app_theme_selector" Style="{StaticResource SettingComboBoxStyle}" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Show the llama logo"
+                                                                      Description="The large logo on the left of the main window. Off gives a cleaner look; everything else stays lined up.">
+                                                        <CheckBox x:Name="app_show_logo_switch" Style="{StaticResource ToggleSwitchStyle}" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Interface size"
+                                                                      Description="Makes everything in Prelude smaller or larger, on top of Windows' own display scaling.">
+                                                        <ComboBox x:Name="app_ui_scale_selector" Style="{StaticResource SettingComboBoxStyle}"
+                                                                  DisplayMemberPath="DisplayName" SelectedValuePath="Id" />
+                                                    </local:SettingRow>
+                                                </StackPanel>
+                                            </Border>
+
+                                            <!-- ===== Model list ===== -->
+                                            <TextBlock Style="{StaticResource GroupHeaderTextStyle}" Text="Model list" />
+                                            <Border Style="{StaticResource SettingsGroupStyle}">
+                                                <StackPanel>
+                                                    <local:SettingRow Label="Clean model names"
+                                                                      Description="Show 'Deepseek Coder Lite v2 Q4_K_M' instead of 'deepseek-coder-lite-v2-q4_k_m'. Hover the list to see the real file.">
+                                                        <CheckBox x:Name="app_clean_names_switch" Style="{StaticResource ToggleSwitchStyle}" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Show file sizes"
+                                                                      Description="Adds each model's size after its name.">
+                                                        <CheckBox x:Name="app_show_sizes_switch" Style="{StaticResource ToggleSwitchStyle}" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Sort models by">
+                                                        <ComboBox x:Name="app_model_sort_selector" Style="{StaticResource SettingComboBoxStyle}"
+                                                                  DisplayMemberPath="DisplayName" SelectedValuePath="Id" />
+                                                    </local:SettingRow>
+                                                </StackPanel>
+                                            </Border>
+
+                                            <!-- ===== Updates, logs & settings files ===== -->
+                                            <TextBlock Style="{StaticResource GroupHeaderTextStyle}" Text="Updates, logs &amp; settings files" />
+                                            <Border Style="{StaticResource SettingsGroupStyle}">
+                                                <StackPanel>
+                                                    <local:SettingRow Label="Check for llama.cpp updates"
+                                                                      Description="Checked when Prelude starts. It only tells you - nothing is downloaded without asking.">
+                                                        <ComboBox x:Name="app_update_check_selector" Style="{StaticResource SettingComboBoxStyle}"
+                                                                  DisplayMemberPath="DisplayName" SelectedValuePath="Id" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Save the server log to a file"
+                                                                      Description="Keeps logs\llama-server.log next to Prelude. Over 5 MB, it is renamed to llama-server.old.log and a new one is started.">
+                                                        <CheckBox x:Name="app_log_to_file_switch" Style="{StaticResource ToggleSwitchStyle}" />
+                                                    </local:SettingRow>
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Style="{StaticResource SettingsGroupStyle}" Padding="{StaticResource SettingRowPadding}" Margin="0,8,0,0">
+                                                <StackPanel>
+                                                    <TextBlock Style="{StaticResource StatusTextStyle}"
+                                                               Text="Passwords and API keys are saved encrypted for your Windows account, so exported settings never include them (set them again on the other PC)." />
+                                                    <WrapPanel Margin="0,10,0,0">
+                                                        <WrapPanel.Resources>
+                                                            <Style TargetType="Button" BasedOn="{StaticResource SecondaryButtonStyle}">
+                                                                <Setter Property="Margin" Value="0,0,8,8" />
+                                                            </Style>
+                                                        </WrapPanel.Resources>
+                                                        <Button x:Name="app_open_prelude_folder" Content="Open Prelude folder" />
+                                                        <Button x:Name="app_export_settings" Content="Export settings..." />
+                                                        <Button x:Name="app_import_settings" Content="Import settings..." />
+                                                        <Button x:Name="app_reset_options" Content="Reset these options" />
+                                                    </WrapPanel>
+                                                    <TextBlock x:Name="app_settings_status_text" Style="{StaticResource StatusTextStyle}" />
+                                                </StackPanel>
+                                            </Border>
+
+                                            <!-- ===================== SERVER LOG (own section on this page) ===================== -->
+                                            <TextBlock x:Name="server_log_section" Style="{StaticResource PageSectionTitleTextStyle}" Text="Server Log" />
+                                            <DockPanel Margin="0,0,0,10" LastChildFill="True">
+                                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top">
+                                                    <Button x:Name="copy_server_log" Style="{StaticResource SecondaryButtonStyle}" Content="Copy" />
+                                                    <Button x:Name="clear_server_log" Style="{StaticResource SecondaryButtonStyle}" Content="Clear" Margin="8,0,0,0" />
+                                                    <Button x:Name="open_server_log_file" Style="{StaticResource SecondaryButtonStyle}" Content="Open log file" Margin="8,0,0,0" />
+                                                </StackPanel>
+                                                <TextBlock Style="{StaticResource StatusTextStyle}" VerticalAlignment="Center" Margin="0,0,12,0"
+                                                           Text="Output from llama-server, including the exact command used. Useful if a model fails to load." />
+                                            </DockPanel>
+                                            <!-- Fixed height with its own scroll bar, so the page above stays easy to scroll -->
+                                            <TextBox x:Name="server_log_text" Style="{StaticResource LogTextBoxStyle}" Height="320" />
+                                        </StackPanel>
+                                    </ScrollViewer>
+
+                                    <!-- ===================== 8. LLAMA.CPP & FOLDERS ===================== -->
+                                    <ScrollViewer x:Name="page_engine" VerticalScrollBarVisibility="Auto" Focusable="False" Visibility="Collapsed">
+                                        <StackPanel Margin="0,0,12,12">
+                                            <TextBlock Style="{StaticResource PageTitleTextStyle}" Text="llama.cpp &amp; Folders" />
+                                            <TextBlock Style="{StaticResource PageDescriptionTextStyle}"
+                                                       Text="Where llama.cpp and your models live, and the address the server uses." />
+
+                                            <!-- llama.cpp install -->
+                                            <Border Style="{StaticResource SettingsGroupStyle}" Padding="{StaticResource SettingRowPadding}">
+                                                <StackPanel>
+                                                    <TextBlock Text="llama.cpp" FontSize="{StaticResource SettingFontSize}" Foreground="{DynamicResource TextPrimaryBrush}" />
+                                                    <TextBlock x:Name="llama_status_text" Style="{StaticResource StatusTextStyle}" Margin="0,4,0,0" />
+                                                    <TextBlock x:Name="llama_folder_text" Style="{StaticResource StatusTextStyle}" Margin="0,2,0,0"
+                                                               Foreground="{DynamicResource TextMutedBrush}" />
+                                                    <WrapPanel Margin="0,10,0,0">
+                                                        <WrapPanel.Resources>
+                                                            <!-- Every button in this row: secondary look with a gap after it -->
+                                                            <Style TargetType="Button" BasedOn="{StaticResource SecondaryButtonStyle}">
+                                                                <Setter Property="Margin" Value="0,0,8,8" />
+                                                            </Style>
+                                                        </WrapPanel.Resources>
+                                                        <Button x:Name="check_llama_update" Content="Check for updates" />
+                                                        <Button x:Name="download_llama" Content="Download latest" />
+                                                        <Button x:Name="choose_llama_folder" Content="Use my own folder..." />
+                                                        <Button x:Name="use_default_llama_folder" Content="Use default folder" />
+                                                        <Button x:Name="open_llama_folder" Content="Open folder" />
+                                                        <Button x:Name="open_llama_releases" Content="GitHub releases page" />
+                                                    </WrapPanel>
+                                                    <ProgressBar x:Name="llama_download_progress" Margin="0,4,0,0" Visibility="Collapsed" />
+                                                    <TextBlock x:Name="llama_download_status" Style="{StaticResource StatusTextStyle}" Margin="0,6,0,0" />
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Style="{StaticResource SettingsGroupStyle}" Margin="0,8,0,0">
+                                                <local:SettingRow Label="Build to download"
+                                                                  Description="CPU works on every PC. Vulkan: most AMD, Intel and NVIDIA graphics cards. CUDA: NVIDIA only - choose 12 or 13 to match your driver.">
+                                                    <ComboBox x:Name="llama_build_selector" Style="{StaticResource SettingComboBoxStyle}" />
+                                                </local:SettingRow>
+                                            </Border>
+
+                                            <!-- Models folder -->
+                                            <TextBlock Style="{StaticResource GroupHeaderTextStyle}" Text="Models" />
+                                            <Border Style="{StaticResource SettingsGroupStyle}" Padding="{StaticResource SettingRowPadding}">
+                                                <StackPanel>
+                                                    <TextBlock x:Name="models_found_text" Style="{StaticResource StatusTextStyle}" />
+                                                    <TextBlock x:Name="models_folder_text" Style="{StaticResource StatusTextStyle}" Margin="0,2,0,0"
+                                                               Foreground="{DynamicResource TextMutedBrush}" />
+                                                    <WrapPanel Margin="0,10,0,0">
+                                                        <WrapPanel.Resources>
+                                                            <Style TargetType="Button" BasedOn="{StaticResource SecondaryButtonStyle}">
+                                                                <Setter Property="Margin" Value="0,0,8,8" />
+                                                            </Style>
+                                                        </WrapPanel.Resources>
+                                                        <Button x:Name="choose_models_folder" Content="Choose folder..." />
+                                                        <Button x:Name="use_default_models_folder" Content="Use default folder" />
+                                                        <Button x:Name="open_models_folder" Content="Open folder" />
+                                                        <Button x:Name="rescan_models" Content="Rescan" />
+                                                    </WrapPanel>
+                                                </StackPanel>
+                                            </Border>
+
+                                            <!-- Server address -->
+                                            <TextBlock Style="{StaticResource GroupHeaderTextStyle}" Text="Server" />
+                                            <Border Style="{StaticResource SettingsGroupStyle}">
+                                                <StackPanel>
+                                                    <local:SettingRow Label="Address"
+                                                                      Description="127.0.0.1 = this PC only. Ignored while Broadcast is on (it then listens on every network adapter).">
+                                                        <TextBox x:Name="server_host_text" local:InputRestriction.Mode="HostAddress" />
+                                                    </local:SettingRow>
+                                                    <local:SettingRow Label="Port" Description="The chat page opens at http://address:port. Change it if another program already uses this port.">
+                                                        <local:NumberBox x:Name="server_port_box" Minimum="1" Maximum="65535" Increment="1" DefaultValue="8080" />
+                                                    </local:SettingRow>
+                                                </StackPanel>
+                                            </Border>
+                                        </StackPanel>
+                                    </ScrollViewer>
+                                </Grid>
+
+                                <!-- Click-catcher: while the rail is open, clicking anywhere on the pages closes it -->
+                                <Border x:Name="nav_rail_dismiss_layer"
+                                        Background="{DynamicResource NavRailDismissLayerBrush}"
+                                        Visibility="Collapsed" />
+
+                                <!-- ===== NAVIGATION RAIL =====
+                                     Icons stay in a fixed column; opening the rail only widens it,
+                                     sliding the section names out to the right over the pages. -->
+                                <Border x:Name="nav_rail"
+                                        Width="{StaticResource NavRailCollapsedWidth}"
+                                        HorizontalAlignment="Left"
+                                        Background="{DynamicResource NavRailBackgroundBrush}"
+                                        BorderBrush="{DynamicResource NavRailBorderBrush}"
+                                        BorderThickness="{StaticResource ControlBorderThickness}"
+                                        CornerRadius="{StaticResource ControlCornerRadius}"
+                                        ClipToBounds="True">
+                                    <Grid>
+                                        <!-- The rail never scrolls: if the window is too short for every item at full size,
+                                             the item height is reduced in code (FitNavRailToPanel) so all of them stay visible. -->
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" /> <!-- 0: hamburger -->
+                                            <RowDefinition Height="Auto" /> <!-- 1: main sections, in the order you work through them -->
+                                            <RowDefinition Height="Auto" /> <!-- 2: divider line -->
+                                            <RowDefinition Height="Auto" /> <!-- 3: broadcast, llama.cpp & folders -->
+                                            <RowDefinition Height="Auto" /> <!-- 4: application, straight under llama.cpp & Folders -->
+                                            <RowDefinition Height="*" />    <!-- 5: empty space below the last item -->
+                                        </Grid.RowDefinitions>
+
+                                        <Button x:Name="nav_rail_toggle" Grid.Row="0"
+                                                Style="{StaticResource NavRailHamburgerStyle}"
+                                                Content="{StaticResource GlyphHamburger}"
+                                                ToolTip="Show section names"
+                                                AutomationProperties.Name="Show section names" />
+
+                                        <StackPanel Grid.Row="1">
+                                            <RadioButton x:Name="nav_presets" Style="{StaticResource NavRailItemStyle}"
+                                                         Tag="{StaticResource GlyphPresets}" Content="Model Presets" ToolTip="Model Presets" IsChecked="True" />
+                                            <RadioButton x:Name="nav_system_prompt" Style="{StaticResource NavRailItemStyle}"
+                                                         Tag="{StaticResource GlyphSystemPrompt}" Content="System Prompt" ToolTip="System Prompt" />
+                                            <RadioButton x:Name="nav_hardware" Style="{StaticResource NavRailItemStyle}"
+                                                         Tag="{StaticResource GlyphHardware}" Content="Hardware &amp; Performance" ToolTip="Hardware &amp; Performance" />
+                                            <RadioButton x:Name="nav_sampling" Style="{StaticResource NavRailItemStyle}"
+                                                         Tag="{StaticResource GlyphSampling}" Content="Sampling" ToolTip="Sampling" />
+                                            <RadioButton x:Name="nav_penalties" Style="{StaticResource NavRailItemStyle}"
+                                                         Tag="{StaticResource GlyphPenalties}" Content="Repetition &amp; Penalties" ToolTip="Repetition &amp; Penalties" />
+                                            <RadioButton x:Name="nav_output" Style="{StaticResource NavRailItemStyle}"
+                                                         Tag="{StaticResource GlyphOutput}" Content="Output &amp; Chat Template" ToolTip="Output &amp; Chat Template" />
+                                            <RadioButton x:Name="nav_web_access" Style="{StaticResource NavRailItemStyle}"
+                                                         Tag="{StaticResource GlyphWebAccess}" Content="Web Access" ToolTip="Web Access" />
+                                        </StackPanel>
+
+                                        <!-- Divider separating the model settings from Broadcast / llama.cpp & Folders -->
+                                        <Border x:Name="nav_rail_divider" Grid.Row="2" Style="{StaticResource NavRailDividerStyle}" />
+
+                                        <StackPanel Grid.Row="3">
+                                            <RadioButton x:Name="nav_broadcast" Style="{StaticResource NavRailItemStyle}"
+                                                         Tag="{StaticResource GlyphBroadcast}" Content="Broadcast" ToolTip="Broadcast" />
+                                            <RadioButton x:Name="nav_engine" Style="{StaticResource NavRailItemStyle}"
+                                                         Tag="{StaticResource GlyphEngine}" Content="llama.cpp &amp; Folders" ToolTip="llama.cpp &amp; Folders" />
+                                        </StackPanel>
+
+                                        <!-- Prelude's own settings (and the Server Log): the last item, directly under llama.cpp & Folders -->
+                                        <StackPanel x:Name="nav_rail_bottom_items" Grid.Row="4" Margin="0,0,0,2">
+                                            <RadioButton x:Name="nav_application" Style="{StaticResource NavRailItemStyle}"
+                                                         Tag="{StaticResource GlyphApplication}" Content="Application" ToolTip="Application (and Server Log)" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </Grid>
+                        </Grid>
+                    </Grid>
+                </Grid>
+            </Grid>
+        </Grid>
+    </Border>
+</Window>

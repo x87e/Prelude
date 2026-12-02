@@ -1,0 +1,14 @@
+{
+  "name": "Amber",
+  "basedOn": "Dark",
+  "mode": "dark",
+  "logo": "grey",
+  "about": "Prelude's dark greyscale theme with warm amber accents on titles, labels, switches and the Run button.",
+  "colors": {
+    "PageTitle": "#FFB454",
+    "SettingLabel": "white",
+    "ToggleOnTrack": "#FFB454",
+    "NavItemIndicator": "#FFB454",
+    "RunButtonBorder": "#FFB454"
+  }
+}

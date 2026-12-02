@@ -1,0 +1,18 @@
+<!--
+  Application.xaml
+  App entry point. Loads the shared dark theme.
+  The main window is opened from code (Application.xaml.vb) rather than StartupUri, because the
+  same .exe can also run windowless as Prelude's web tool server (see McpWebServer.vb).
+-->
+<Application x:Class="Application"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <!-- All colours, sizes and control styles live here so the look can be tuned in one place -->
+                <ResourceDictionary Source="Themes/DarkTheme.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>

@@ -1,0 +1,54 @@
+<!--
+  LlamaSetupDialog.xaml
+  =====================================================================
+  Shown at start-up when llama-server.exe can't be found. Offers to:
+    * download the official build into the "llama" folder (with progress)
+    * use a folder the user already has
+    * open the official GitHub releases page to download it manually
+    * skip for now
+-->
+<Window x:Class="LlamaSetupDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="llama.cpp not found"
+        Width="560"
+        SizeToContent="Height"
+        WindowStyle="None"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource DialogBackgroundBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}"
+        FontFamily="{StaticResource UiFontFamily}"
+        UseLayoutRounding="True">
+    <Border BorderBrush="{DynamicResource ControlHoverBorderBrush}" BorderThickness="{StaticResource ControlBorderThickness}">
+        <StackPanel Margin="22,18,22,20">
+            <TextBlock Text="llama.cpp is needed to run models" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,10" />
+            <TextBlock x:Name="setup_explanation" Style="{StaticResource StatusTextStyle}"
+                       Foreground="{DynamicResource TextSecondaryBrush}" FontSize="{StaticResource SettingFontSize}" />
+
+            <!-- Which build to download -->
+            <TextBlock Text="Build to download" Style="{StaticResource GroupHeaderTextStyle}" Margin="0,16,0,6" />
+            <ComboBox x:Name="setup_build_selector" Style="{StaticResource SettingComboBoxStyle}" />
+            <TextBlock Style="{StaticResource StatusTextStyle}" Margin="0,6,0,0"
+                       Text="CPU works on every PC. Vulkan: most AMD, Intel and NVIDIA graphics cards. CUDA: NVIDIA only. You can change this later in Advanced Settings." />
+
+            <!-- Download progress (hidden until a download starts) -->
+            <ProgressBar x:Name="setup_progress" Margin="0,14,0,0" Visibility="Collapsed" />
+            <TextBlock x:Name="setup_status" Style="{StaticResource StatusTextStyle}" Margin="0,6,0,0" />
+
+            <!-- Choices -->
+            <WrapPanel HorizontalAlignment="Right" Margin="0,18,0,0">
+                <WrapPanel.Resources>
+                    <Style TargetType="Button" BasedOn="{StaticResource SecondaryButtonStyle}">
+                        <Setter Property="Margin" Value="8,0,0,8" />
+                    </Style>
+                </WrapPanel.Resources>
+                <Button x:Name="setup_not_now" Content="Not now" IsCancel="True" />
+                <Button x:Name="setup_open_github" Content="Open GitHub page" />
+                <Button x:Name="setup_use_own_folder" Content="Use my own folder..." />
+                <Button x:Name="setup_download" Content="Download for me" Style="{StaticResource PrimaryActionButtonStyle}" Margin="8,0,0,8" IsDefault="True" />
+            </WrapPanel>
+        </StackPanel>
+    </Border>
+</Window>

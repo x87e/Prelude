@@ -1,0 +1,198 @@
+{
+  "families": [
+    {
+      "name": "Qwen 3.5",
+      "matchFilenames": [ "qwen3.5", "qwen3_5", "qwen35", "qwen-3.5" ],
+      "notes": "Chat = Qwen's non-thinking 'general tasks' values (thinking turned off). Coding = thinking mode 'precise coding' values. Sizes 0.8B-9B have thinking off unless it is switched on, which the Coding preset does.",
+      "source": "https://unsloth.ai/docs/models/qwen3.5 (Qwen's official recommendations)",
+      "chat": {
+        "temperature": 0.7, "topP": 0.8, "topK": 20, "minP": 0.0,
+        "presencePenalty": 1.5, "repeatPenalty": 1.0,
+        "contextSize": 16384,
+        "chatTemplateKwargs": "{\"enable_thinking\":false}"
+      },
+      "coding": {
+        "temperature": 0.6, "topP": 0.95, "topK": 20, "minP": 0.0,
+        "presencePenalty": 0.0, "repeatPenalty": 1.0,
+        "contextSize": 32768,
+        "chatTemplateKwargs": "{\"enable_thinking\":true}"
+      }
+    },
+    {
+      "name": "Qwen 3 Coder",
+      "matchFilenames": [ "qwen3-coder", "qwen3coder", "qwen3_coder" ],
+      "notes": "Qwen recommends the same values for every use of the Coder models.",
+      "source": "Qwen3-Coder model card (generation settings)",
+      "chat": {
+        "temperature": 0.7, "topP": 0.8, "topK": 20, "minP": 0.0,
+        "repeatPenalty": 1.05,
+        "contextSize": 16384
+      },
+      "coding": {
+        "temperature": 0.7, "topP": 0.8, "topK": 20, "minP": 0.0,
+        "repeatPenalty": 1.05,
+        "contextSize": 32768
+      }
+    },
+    {
+      "name": "Qwen 3",
+      "matchFilenames": [ "qwen3" ],
+      "notes": "Chat = non-thinking values (thinking off). Coding = thinking-mode values.",
+      "source": "Qwen3 model card (best practices)",
+      "chat": {
+        "temperature": 0.7, "topP": 0.8, "topK": 20, "minP": 0.0,
+        "repeatPenalty": 1.0,
+        "contextSize": 16384,
+        "chatTemplateKwargs": "{\"enable_thinking\":false}"
+      },
+      "coding": {
+        "temperature": 0.6, "topP": 0.95, "topK": 20, "minP": 0.0,
+        "repeatPenalty": 1.0,
+        "contextSize": 32768,
+        "chatTemplateKwargs": "{\"enable_thinking\":true}"
+      }
+    },
+    {
+      "name": "Ornith 1.5",
+      "matchFilenames": [ "ornith" ],
+      "notes": "Coding-focused reasoning model (built on Qwen 3.5 / Gemma 4). Chat = its 'general tasks' values, Coding = its 'precise coding' values.",
+      "source": "https://huggingface.co/ornith-ai/Ornith-1.5-9B-GGUF",
+      "chat": {
+        "temperature": 1.0, "topP": 0.95, "topK": 20, "minP": 0.0,
+        "presencePenalty": 1.5, "repeatPenalty": 1.0,
+        "contextSize": 16384
+      },
+      "coding": {
+        "temperature": 0.6, "topP": 0.95, "topK": 20, "minP": 0.0,
+        "presencePenalty": 0.0, "repeatPenalty": 1.0,
+        "contextSize": 32768
+      }
+    },
+    {
+      "name": "Gemma 4",
+      "matchFilenames": [ "gemma-4", "gemma4", "gemma_4" ],
+      "notes": "Google gives one set of sampling values for everything. The Coding preset also switches thinking on and uses a larger context.",
+      "source": "https://unsloth.ai/docs/models/gemma-4 (Google's defaults)",
+      "chat": {
+        "temperature": 1.0, "topP": 0.95, "topK": 64, "minP": 0.0,
+        "repeatPenalty": 1.0,
+        "contextSize": 16384
+      },
+      "coding": {
+        "temperature": 1.0, "topP": 0.95, "topK": 64, "minP": 0.0,
+        "repeatPenalty": 1.0,
+        "contextSize": 32768,
+        "chatTemplateKwargs": "{\"enable_thinking\":true}"
+      }
+    },
+    {
+      "name": "Gemma 3",
+      "matchFilenames": [ "gemma-3", "gemma3", "gemma_3" ],
+      "notes": "Google gives one set of sampling values for everything; Coding only uses a larger context.",
+      "source": "Gemma 3 model card / Unsloth Gemma 3 guide",
+      "chat": {
+        "temperature": 1.0, "topP": 0.95, "topK": 64, "minP": 0.0,
+        "repeatPenalty": 1.0,
+        "contextSize": 16384
+      },
+      "coding": {
+        "temperature": 1.0, "topP": 0.95, "topK": 64, "minP": 0.0,
+        "repeatPenalty": 1.0,
+        "contextSize": 32768
+      }
+    },
+    {
+      "name": "GLM 4.7 Flash",
+      "matchFilenames": [ "glm" ],
+      "notes": "Z.ai: general use vs tool-calling / coding values. Repeat penalty must stay off (1.0). Top-K is disabled (0) as Z.ai gives no value.",
+      "source": "https://unsloth.ai/docs/models/tutorials/glm-4.7-flash (Z.ai's recommendations)",
+      "chat": {
+        "temperature": 1.0, "topP": 0.95, "topK": 0, "minP": 0.01,
+        "repeatPenalty": 1.0,
+        "contextSize": 16384
+      },
+      "coding": {
+        "temperature": 0.7, "topP": 1.0, "topK": 0, "minP": 0.01,
+        "repeatPenalty": 1.0,
+        "contextSize": 32768
+      }
+    },
+    {
+      "name": "DeepSeek",
+      "matchFilenames": [ "deepseek" ],
+      "notes": "DeepSeek recommends one set of values; Coding only uses a larger context.",
+      "source": "https://unsloth.ai/docs/models/tutorials/deepseek-v3.1-how-to-run-locally",
+      "chat": {
+        "temperature": 0.6, "topP": 0.95, "minP": 0.01,
+        "repeatPenalty": 1.0,
+        "contextSize": 16384
+      },
+      "coding": {
+        "temperature": 0.6, "topP": 0.95, "minP": 0.01,
+        "repeatPenalty": 1.0,
+        "contextSize": 32768
+      }
+    },
+    {
+      "name": "LFM 2.5 (Liquid)",
+      "matchFilenames": [ "lfm" ],
+      "notes": "Liquid AI recommends very low temperature for these small models. They are not designed for coding, so both presets are the same.",
+      "source": "https://unsloth.ai/docs/models/tutorials/lfm2.5 (Liquid AI's recommendations)",
+      "chat": {
+        "temperature": 0.1, "topP": 0.1, "topK": 50,
+        "repeatPenalty": 1.05,
+        "contextSize": 16384
+      },
+      "coding": {
+        "temperature": 0.1, "topP": 0.1, "topK": 50,
+        "repeatPenalty": 1.05,
+        "contextSize": 32768
+      }
+    },
+    {
+      "name": "gpt-oss",
+      "matchFilenames": [ "gpt-oss", "gpt_oss", "gptoss" ],
+      "notes": "OpenAI recommends temperature 1.0 and top-p 1.0. Coding raises reasoning effort to high.",
+      "source": "gpt-oss model card (not re-checked for this release)",
+      "chat": {
+        "temperature": 1.0, "topP": 1.0, "topK": 0, "minP": 0.0,
+        "contextSize": 16384
+      },
+      "coding": {
+        "temperature": 1.0, "topP": 1.0, "topK": 0, "minP": 0.0,
+        "contextSize": 32768,
+        "chatTemplateKwargs": "{\"reasoning_effort\":\"high\"}"
+      }
+    },
+    {
+      "name": "Llama 3.x",
+      "matchFilenames": [ "llama-3", "llama3", "llama_3" ],
+      "notes": "Meta's default generation settings; Coding only uses a larger context.",
+      "source": "Llama 3 generation_config (not re-checked for this release)",
+      "chat": {
+        "temperature": 0.6, "topP": 0.9,
+        "contextSize": 16384
+      },
+      "coding": {
+        "temperature": 0.6, "topP": 0.9,
+        "contextSize": 32768
+      }
+    },
+    {
+      "name": "Other / general purpose",
+      "matchFilenames": [ ],
+      "notes": "Not from a model card: balanced starting values for models not listed. Coding uses a lower temperature for more predictable code.",
+      "source": "Prelude starting values",
+      "chat": {
+        "temperature": 0.7, "topP": 0.9, "minP": 0.05,
+        "repeatPenalty": 1.05,
+        "contextSize": 16384
+      },
+      "coding": {
+        "temperature": 0.2, "topP": 0.9, "minP": 0.05,
+        "repeatPenalty": 1.0,
+        "contextSize": 32768
+      }
+    }
+  ]
+}
