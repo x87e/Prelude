@@ -1,6 +1,10 @@
-# Prelude Web Runner
+# Prelude Model Runner
 
-Run and manage local AI models on Windows with custom profiles and settings for each model.  Easily connect your models to your preferred agent/harness and broadcast models on your local network.
+Run and manage local AI models on Windows with custom profiles and settings for each model.  Easily connect your models to your preferred agent/harness and broadcast models on your local network for local-only inference or with web access.
+
+<p align="center">
+<br><a href="Screenshots/screenshot-ui-base.png"><img src="Screenshots/screenshot-ui-base.png" alt="UI Preview" width="720" align="centre"></a>
+</p>
 
 ## About
 
@@ -18,7 +22,10 @@ its themes and model presets are compiled into the `.exe`, so nothing else needs
 ## Usage
 
 - Load a local model, choose your settings and click Run. Click the Web button to open a local web chat UI and click the Broadcast button to share your currently selected model across your WiFi network for other devices to use.  
- 
+
+<p align="center">
+<a href="Screenshots/screenshot-ui-settings.png"><img src="Screenshots/screenshot-ui-settings.png" alt="Settings Preview" width="600" align="centre"></a>
+</p>
 
 ## Prelude Files
 
@@ -85,6 +92,10 @@ created when you save your first one. **Show profiles file** opens it in File Ex
   shows no profiles and tells you on the *Model Presets* page. If you then save a profile anyway, the unreadable
   file is first renamed to `model-profiles.broken-<date>_<time>.json`, so nothing in it is lost.
 
+<p align="center">
+<br><a href="PreludeWebRunner/Assets/app_logo.png"><img src="PreludeWebRunner/Assets/app_logo.png" alt="Prelude Llama head Logo" width="100" align="centre"></a>
+</p>
+
 ## Building from source
 
 1. Open `PreludeWebRunner.sln` in Visual Studio (VB.NET WPF project for .NET Framework 4.8
@@ -129,4 +140,9 @@ To build it in: save the file in `PreludeWebRunner\Themes`, add a
 
 If an earlier build left a `model-defaults.json` in your `bin` folder, delete it: Prelude would treat it as
 your own override and it would hide changes you make to the built-in presets.
+
+<p align="center">
+<a href="Screenshots/screenshot-ui-full-dark.png"><img src="Screenshots/screenshot-ui-full-dark.png" alt="Full UI Preview" width="800" align="centre"></a>
+</p>
+
 
