@@ -9,7 +9,7 @@
 '  (see ServerArgumentsBuilder / McpWebServer), so if a model is already
 '  running the user is offered a restart.
 '
-'  The options (provider, key, limits) are saved to app-settings.json
+'  The options (provider, key, limits) are saved to app_config.json
 '  straight away. The tool server re-reads that file each time llama-server
 '  starts it, so option changes apply from the next search without a restart.
 ' =====================================================================
@@ -101,7 +101,8 @@ Partial Class MainWindow
     End Sub
 
     ''' <summary>Empty box = put the saved value back.</summary>
-    Private Sub OnWebMaxResultsLostFocus(sender As Object, e As KeyboardFocusChangedEventArgs) Handles web_max_results_box.LostKeyboardFocus
+    Private Sub OnWebMaxResultsCommitted(sender As Object, e As EventArgs) Handles web_max_results_box.ValueCommitted
+        If isLoadingWebAccessSettings OrElse currentAppSettings Is Nothing Then Return
         If web_max_results_box.Value.HasValue Then
             currentAppSettings.WebSearchMaxResults = CInt(web_max_results_box.Value.Value)
             SaveAppSettings()
@@ -111,7 +112,8 @@ Partial Class MainWindow
     End Sub
 
     ''' <summary>Empty box = put the saved value back.</summary>
-    Private Sub OnWebPageLimitLostFocus(sender As Object, e As KeyboardFocusChangedEventArgs) Handles web_page_limit_box.LostKeyboardFocus
+    Private Sub OnWebPageLimitCommitted(sender As Object, e As EventArgs) Handles web_page_limit_box.ValueCommitted
+        If isLoadingWebAccessSettings OrElse currentAppSettings Is Nothing Then Return
         If web_page_limit_box.Value.HasValue Then
             currentAppSettings.WebPageMaxCharacters = CInt(web_page_limit_box.Value.Value)
             SaveAppSettings()
@@ -128,6 +130,13 @@ Partial Class MainWindow
 #End Region
 
 #Region "Test search"
+
+    Private Sub OnWebTestQueryKeyDown(sender As Object, e As KeyEventArgs) Handles web_test_query.KeyDown
+        If e.Key = Key.Enter AndAlso web_test_search.IsEnabled Then
+            e.Handled = True
+            OnWebTestSearchClick(web_test_search, New RoutedEventArgs())
+        End If
+    End Sub
 
     ''' <summary>Runs a search with the current options and shows exactly what the model would receive.</summary>
     Private Async Sub OnWebTestSearchClick(sender As Object, e As RoutedEventArgs) Handles web_test_search.Click

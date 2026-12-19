@@ -37,6 +37,9 @@ Partial Class MainWindow
     ''' <summary>Everything in the "Model family or profile" dropdown, in order.</summary>
     Private presetChoices As New List(Of PresetChoice)()
 
+    ''' <summary>Name of the last profile loaded automatically when picking a model (empty once settings are reset or replaced by hand).</summary>
+    Private lastAutoLoadedProfileName As String = String.Empty
+
     ''' <summary>File dialogs for export / import: profile files are .json.</summary>
     Private Const ProfileFileFilter As String = "Prelude model profile (*.json)|*.json|All files (*.*)|*.*"
 
@@ -73,7 +76,8 @@ Partial Class MainWindow
 
         Dim choiceToSelect As PresetChoice = Nothing
         If Not String.IsNullOrEmpty(selectProfileName) Then choiceToSelect = FindProfileChoice(selectProfileName)
-        If choiceToSelect Is Nothing Then choiceToSelect = presetChoices.First(Function(choice) choice.Kind = selectKind OrElse choice.Kind = PresetChoiceKind.Custom)
+        If choiceToSelect Is Nothing Then choiceToSelect = presetChoices.FirstOrDefault(Function(choice) choice.Kind = selectKind)
+        If choiceToSelect Is Nothing Then choiceToSelect = presetChoices.First()
         preset_family_selector.SelectedItem = choiceToSelect
 
         ' Problems with either file source are shown, but never stop the page working.
@@ -116,12 +120,21 @@ Partial Class MainWindow
         If automaticProfile IsNot Nothing Then
             preset_family_selector.SelectedItem = FindProfileChoice(automaticProfile.Name)
             LoadProfileIntoSettings(automaticProfile)
+            lastAutoLoadedProfileName = automaticProfile.Name
             preset_status_text.Text = "Loaded your profile """ & automaticProfile.Name & """ automatically for " & modelFileName & "."
             Return
         End If
 
         Dim matchingFamily = presetChoices.FirstOrDefault(Function(choice) choice.Kind = PresetChoiceKind.Family AndAlso choice.Family.MatchesModelFile(modelFileName))
         If matchingFamily IsNot Nothing Then preset_family_selector.SelectedItem = matchingFamily
+
+        If Not String.IsNullOrEmpty(lastAutoLoadedProfileName) Then
+            preset_status_text.Text = If(matchingFamily IsNot Nothing,
+                "Selected " & matchingFamily.Family.Name & " - press Apply preset to use its recommended values (settings from """ & lastAutoLoadedProfileName & """ are still active).",
+                "Settings from """ & lastAutoLoadedProfileName & """ are still active - press Reset to return to llama.cpp defaults.")
+        Else
+            preset_status_text.Text = String.Empty
+        End If
     End Sub
 
     ''' <summary>File name of the model picked in the main dropdown, or Nothing if no real model is picked.</summary>
@@ -131,14 +144,24 @@ Partial Class MainWindow
         Return Path.GetFileName(model.FullPath)
     End Function
 
-    ''' <summary>Names the selected model in the "Use automatically" row (and disables it when no model is picked).</summary>
+    ''' <summary>Names the selected model in the "Use automatically" row (and notes if a profile is bound to another model).</summary>
     Private Sub UpdateAutoUseDescription()
         If profile_auto_use_row Is Nothing Then Return
         Dim modelFileName = GetSelectedModelFileName()
+        Dim selectedProfile = GetSelectedProfile()
         profile_auto_use_switch.IsEnabled = modelFileName IsNot Nothing
-        profile_auto_use_row.Description = If(modelFileName Is Nothing,
-            "Pick a model in the dropdown first.",
-            "Loads this profile by itself whenever " & modelFileName & " is picked in the model dropdown.")
+
+        If modelFileName Is Nothing Then
+            profile_auto_use_row.Description = If(selectedProfile IsNot Nothing AndAlso Not String.IsNullOrEmpty(selectedProfile.AutoUseForModelFile),
+                "Currently set to load automatically for " & selectedProfile.AutoUseForModelFile & ".",
+                "Pick a model in the dropdown first.")
+        ElseIf selectedProfile IsNot Nothing AndAlso Not String.IsNullOrEmpty(selectedProfile.AutoUseForModelFile) AndAlso
+               Not selectedProfile.IsAutoUsedFor(modelFileName) Then
+            profile_auto_use_row.Description = "Currently loads automatically for " & selectedProfile.AutoUseForModelFile &
+                                               ". Turn on to use it for " & modelFileName & " instead."
+        Else
+            profile_auto_use_row.Description = "Loads this profile by itself whenever " & modelFileName & " is picked in the model dropdown."
+        End If
     End Sub
 
 #End Region
@@ -198,6 +221,8 @@ Partial Class MainWindow
                 preset_notes_text.Text = If(choice.Family.Notes, String.Empty)
                 preset_source_text.Text = If(String.IsNullOrEmpty(choice.Family.Source), String.Empty, "Source: " & choice.Family.Source)
         End Select
+
+        UpdateAutoUseDescription()
     End Sub
 
     Private Sub OnPresetFamilyChanged(sender As Object, e As SelectionChangedEventArgs) Handles preset_family_selector.SelectionChanged
@@ -220,12 +245,14 @@ Partial Class MainWindow
 
         Select Case choice.Kind
             Case PresetChoiceKind.Profile
+                lastAutoLoadedProfileName = String.Empty
                 LoadProfileIntoSettings(choice.Profile)
                 preset_status_text.Text = "Loaded your profile """ & choice.Profile.Name & """ - every setting, including the system prompt and hardware."
 
             Case PresetChoiceKind.Family
                 Dim values = GetSelectedPresetValues()
                 If values Is Nothing Then Return
+                lastAutoLoadedProfileName = String.Empty
                 currentLaunchSettings.ApplyPreset(values)
                 RefreshSettingsBindings()
                 preset_status_text.Text = "Applied " & choice.Family.Name & " - " & If(IsCodingPresetSelected(), "Coding", "Chat") &
@@ -247,6 +274,7 @@ Partial Class MainWindow
                                                   "Reset", "Cancel")
         If Not confirmed Then Return
 
+        lastAutoLoadedProfileName = String.Empty
         currentLaunchSettings.ResetToLlamaDefaults()
         RefreshSettingsBindings()
         UpdatePresetPreview()
@@ -277,19 +305,29 @@ Partial Class MainWindow
             If Not replaceConfirmed Then Return
         End If
 
-        ' Updating replaces that profile in model-profiles.json; a new name adds another one.
-        Dim profileToSave = If(existingProfile, New ModelProfile())
-        profileToSave.Name = profileName
-        profileToSave.Settings = currentLaunchSettings.CreateCopy()
-        Dim autoUseModelFile = If(profile_auto_use_switch.IsChecked.GetValueOrDefault(False), GetSelectedModelFileName(), Nothing)
-        profileToSave.AutoUseForModelFile = autoUseModelFile
+        ' Build a fresh object (reusing StoreId when updating) so a failed disk write never leaves half-changed state in memory.
+        Dim selectedModelFile = GetSelectedModelFileName()
+        Dim autoUseModelFile As String
+        If profile_auto_use_switch.IsChecked.GetValueOrDefault(False) AndAlso selectedModelFile IsNot Nothing Then
+            autoUseModelFile = selectedModelFile
+        ElseIf existingProfile IsNot Nothing AndAlso Not String.IsNullOrEmpty(existingProfile.AutoUseForModelFile) AndAlso
+               (selectedModelFile Is Nothing OrElse Not existingProfile.IsAutoUsedFor(selectedModelFile)) Then
+            ' The switch was off only because a different model (or none) is currently selected: keep its existing binding.
+            autoUseModelFile = existingProfile.AutoUseForModelFile
+        Else
+            autoUseModelFile = Nothing
+        End If
+
+        Dim profileToSave As New ModelProfile With {
+            .StoreId = If(existingProfile IsNot Nothing, existingProfile.StoreId, Guid.NewGuid().ToString()),
+            .Name = profileName,
+            .Settings = currentLaunchSettings.CreateCopy(),
+            .AutoUseForModelFile = autoUseModelFile
+        }
 
         Try
-            ' Only one profile can load automatically for a model: this one takes over from any other.
             Dim takenOverName As String = Nothing
-            If autoUseModelFile IsNot Nothing Then takenOverName = ClearAutoUseOnOtherProfiles(autoUseModelFile, profileToSave)
-
-            ModelProfileStore.Save(profileToSave)
+            ModelProfileStore.Save(profileToSave, takenOverName)
             LoadPresetChoices(PresetChoiceKind.Profile, profileName)
             profile_status_text.Text = "Saved """ & profileName & """." &
                 If(autoUseModelFile Is Nothing, String.Empty, " It will load automatically for " & autoUseModelFile & ".") &
@@ -299,20 +337,6 @@ Partial Class MainWindow
             MessageDialog.ShowMessage(Me, "Couldn't save the profile", ex.Message)
         End Try
     End Sub
-
-    ''' <summary>
-    ''' Turns "use automatically" off on every other profile set for this model file, and saves them.
-    ''' Returns the name of the profile that had it (Nothing if none).
-    ''' </summary>
-    Private Function ClearAutoUseOnOtherProfiles(modelFileName As String, keepProfile As ModelProfile) As String
-        Dim previousName As String = Nothing
-        For Each otherProfile In modelProfiles.Where(Function(profile) profile IsNot keepProfile AndAlso profile.IsAutoUsedFor(modelFileName))
-            otherProfile.AutoUseForModelFile = Nothing
-            ModelProfileStore.Save(otherProfile)
-            previousName = otherProfile.Name
-        Next
-        Return previousName
-    End Function
 
     ''' <summary>Deletes the selected profile (after confirming). The current settings are not changed.</summary>
     Private Sub OnDeleteProfileClick(sender As Object, e As RoutedEventArgs) Handles delete_profile.Click
@@ -371,10 +395,11 @@ Partial Class MainWindow
         End If
         Dim sameNameProfile = modelProfiles.FirstOrDefault(Function(profile) String.Equals(profile.Name, imported.Name, StringComparison.CurrentCultureIgnoreCase))
         If sameNameProfile IsNot Nothing Then
-            Dim replaceChosen = MessageDialog.ShowMessage(Me, "Profile name already used",
+            Dim conflictChoice = MessageDialog.ShowChoice(Me, "Profile name already used",
                 "You already have a profile called """ & sameNameProfile.Name & """. Replace it, or keep both (the imported one gets a number added)?",
-                "Replace", "Keep both")
-            If replaceChosen Then
+                "Replace", "Keep both", "Cancel")
+            If conflictChoice = MessageDialogResult.Cancelled Then Return
+            If conflictChoice = MessageDialogResult.Primary Then
                 ' Taking the existing profile's StoreId makes saving replace it.
                 imported.StoreId = sameNameProfile.StoreId
             Else
@@ -412,7 +437,8 @@ Partial Class MainWindow
         ' "/select," opens the folder with the file highlighted.
         Const ExplorerSelectSwitch As String = "/select,"
         Try
-            Process.Start(New ProcessStartInfo("explorer.exe", ExplorerSelectSwitch & ServerArgumentsBuilder.QuoteArgument(AppPaths.ModelProfilesFile)) With {.UseShellExecute = True})
+            Using startedProcess = Process.Start(New ProcessStartInfo("explorer.exe", ExplorerSelectSwitch & ServerArgumentsBuilder.QuoteArgument(AppPaths.ModelProfilesFile)) With {.UseShellExecute = True})
+            End Using
         Catch ex As System.ComponentModel.Win32Exception
             MessageDialog.ShowMessage(Me, "Couldn't open File Explorer", AppPaths.ModelProfilesFile & Environment.NewLine & ex.Message)
         End Try

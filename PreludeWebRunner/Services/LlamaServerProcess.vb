@@ -46,6 +46,7 @@ Public Class LlamaServerProcess
     Private Shared ReadOnly runningServers As New HashSet(Of LlamaServerProcess)()
     Private Shared ReadOnly runningServersLock As New Object()
 
+    Private ReadOnly processLock As New Object()
     Private serverProcess As Process
 
     ''' <summary>True if Windows will end this llama-server automatically when Prelude ends (see ChildProcessJob).</summary>
@@ -65,7 +66,16 @@ Public Class LlamaServerProcess
     ''' <summary>True while the process is running.</summary>
     Public ReadOnly Property IsRunning As Boolean
         Get
-            Return serverProcess IsNot Nothing AndAlso Not serverProcess.HasExited
+            Dim proc As Process
+            SyncLock processLock
+                proc = serverProcess
+            End SyncLock
+            If proc Is Nothing Then Return False
+            Try
+                Return Not proc.HasExited
+            Catch ex As Exception When IsProcessLifecycleException(ex)
+                Return False
+            End Try
         End Get
     End Property
 
@@ -76,12 +86,17 @@ Public Class LlamaServerProcess
     ''' </summary>
     Public ReadOnly Property MemoryInUseBytes As Long
         Get
-            If Not IsRunning Then Return 0
+            Dim proc As Process
+            SyncLock processLock
+                proc = serverProcess
+            End SyncLock
+            If proc Is Nothing Then Return 0
             Try
-                serverProcess.Refresh()
-                Return serverProcess.WorkingSet64
-            Catch ex As InvalidOperationException
-                ' It ended between the check and the read.
+                If proc.HasExited Then Return 0
+                proc.Refresh()
+                Return proc.WorkingSet64
+            Catch ex As Exception When IsProcessLifecycleException(ex)
+                ' It ended or was disposed between the check and the read.
                 Return 0
             End Try
         End Get
@@ -99,29 +114,43 @@ Public Class LlamaServerProcess
             .WorkingDirectory = IO.Path.GetDirectoryName(serverExePath)
         }
 
-        serverProcess = New Process() With {.StartInfo = startInfo, .EnableRaisingEvents = True}
-        AddHandler serverProcess.OutputDataReceived, AddressOf OnProcessOutput
-        AddHandler serverProcess.ErrorDataReceived, AddressOf OnProcessOutput
-        AddHandler serverProcess.Exited, AddressOf OnProcessExited
+        Dim newProcess As New Process() With {.StartInfo = startInfo, .EnableRaisingEvents = True}
+        AddHandler newProcess.OutputDataReceived, AddressOf OnProcessOutput
+        AddHandler newProcess.ErrorDataReceived, AddressOf OnProcessOutput
+        AddHandler newProcess.Exited, AddressOf OnProcessExited
 
-        serverProcess.Start()
+        Try
+            newProcess.Start()
+        Catch
+            UnhookProcessHandlers(newProcess)
+            newProcess.Dispose()
+            Throw
+        End Try
+
+        SyncLock processLock
+            serverProcess = newProcess
+        End SyncLock
 
         ' Straight away, before it can start any helper processes: tie its life to Prelude's.
-        guardedByJob = ChildProcessJob.TryAddProcess(serverProcess)
+        guardedByJob = ChildProcessJob.TryAddProcess(newProcess)
         SyncLock runningServersLock
             runningServers.Add(Me)
         End SyncLock
 
-        serverProcess.BeginOutputReadLine()
-        serverProcess.BeginErrorReadLine()
+        newProcess.BeginOutputReadLine()
+        newProcess.BeginErrorReadLine()
     End Sub
 
     ''' <summary>Sets how much CPU time Windows gives llama-server compared with other programs.</summary>
     Public Sub SetPriority(priority As ProcessPriorityClass)
-        If Not IsRunning Then Return
+        Dim proc As Process
+        SyncLock processLock
+            proc = serverProcess
+        End SyncLock
+        If proc Is Nothing Then Return
         Try
-            serverProcess.PriorityClass = priority
-        Catch ex As Exception When TypeOf ex Is InvalidOperationException OrElse TypeOf ex Is ComponentModel.Win32Exception
+            If Not proc.HasExited Then proc.PriorityClass = priority
+        Catch ex As Exception When IsProcessLifecycleException(ex)
             ' It ended in the meantime, or Windows refused (e.g. a policy) - the priority just stays as it was.
             Debug.WriteLine("Could not set llama-server priority: " & ex.Message)
         End Try
@@ -144,9 +173,10 @@ Public Class LlamaServerProcess
                     Return BusySlotPattern.IsMatch(slotsJson)
                 End Using
             End Using
-        Catch ex As HttpRequestException
-            Return False
-        Catch ex As TaskCanceledException
+        Catch ex As Exception When TypeOf ex Is HttpRequestException OrElse
+                                   TypeOf ex Is TaskCanceledException OrElse
+                                   TypeOf ex Is UriFormatException OrElse
+                                   TypeOf ex Is InvalidOperationException
             Return False
         End Try
     End Function
@@ -170,10 +200,13 @@ Public Class LlamaServerProcess
     ''' Large models on CPU can take minutes, so there is no time limit; cancel to give up.
     ''' </summary>
     Public Async Function WaitUntilReadyAsync(healthUrl As String, cancellation As CancellationToken) As Task(Of Boolean)
+        Dim parsedHealthUri As Uri = Nothing
+        If Not Uri.TryCreate(healthUrl, UriKind.Absolute, parsedHealthUri) Then Return False
+
         While IsRunning
             cancellation.ThrowIfCancellationRequested()
             Try
-                Using response = Await healthClient.GetAsync(healthUrl, cancellation)
+                Using response = Await healthClient.GetAsync(parsedHealthUri, cancellation)
                     ' 200 = ready. (503 means "still loading".)
                     If response.StatusCode = HttpStatusCode.OK Then Return True
                 End Using
@@ -189,15 +222,30 @@ Public Class LlamaServerProcess
 
     ''' <summary>Stops llama-server (safe to call when it isn't running).</summary>
     Public Sub [Stop]()
-        If Not IsRunning Then Return
+        Dim proc As Process
+        SyncLock processLock
+            proc = serverProcess
+        End SyncLock
+        StopProcessInstance(proc)
+    End Sub
+
+    Private Shared Sub StopProcessInstance(proc As Process)
+        If proc Is Nothing Then Return
         Try
-            serverProcess.Kill()
-            serverProcess.WaitForExit(StopWaitMilliseconds)
-        Catch ex As InvalidOperationException
-            ' It exited by itself in the meantime.
-        Catch ex As ComponentModel.Win32Exception
+            If Not proc.HasExited Then
+                proc.Kill()
+                proc.WaitForExit(StopWaitMilliseconds)
+            End If
+        Catch ex As Exception When IsProcessLifecycleException(ex)
             Debug.WriteLine("Could not stop llama-server: " & ex.Message)
         End Try
+    End Sub
+
+    Private Sub UnhookProcessHandlers(proc As Process)
+        If proc Is Nothing Then Return
+        RemoveHandler proc.OutputDataReceived, AddressOf OnProcessOutput
+        RemoveHandler proc.ErrorDataReceived, AddressOf OnProcessOutput
+        RemoveHandler proc.Exited, AddressOf OnProcessExited
     End Sub
 
     Private Sub OnProcessOutput(sender As Object, e As DataReceivedEventArgs)
@@ -207,22 +255,38 @@ Public Class LlamaServerProcess
 
     Private Sub OnProcessExited(sender As Object, e As EventArgs)
         Dim exitCode = 0
-        Try
-            exitCode = serverProcess.ExitCode
-        Catch ex As InvalidOperationException
-            ' Exit code not available - report 0.
-        End Try
+        Dim proc = TryCast(sender, Process)
+        If proc IsNot Nothing Then
+            Try
+                exitCode = proc.ExitCode
+            Catch ex As Exception When IsProcessLifecycleException(ex)
+                ' Exit code not available (already disposed) - report 0.
+            End Try
+        End If
         RaiseEvent Exited(exitCode)
     End Sub
 
+    Private Shared Function IsProcessLifecycleException(ex As Exception) As Boolean
+        Return TypeOf ex Is InvalidOperationException OrElse
+               TypeOf ex Is ObjectDisposedException OrElse
+               TypeOf ex Is ComponentModel.Win32Exception
+    End Function
+
     Public Sub Dispose() Implements IDisposable.Dispose
-        [Stop]()
+        Dim proc As Process
+        SyncLock processLock
+            proc = serverProcess
+            serverProcess = Nothing
+        End SyncLock
+
         SyncLock runningServersLock
             runningServers.Remove(Me)
         End SyncLock
-        If serverProcess IsNot Nothing Then
-            serverProcess.Dispose()
-            serverProcess = Nothing
+
+        If proc IsNot Nothing Then
+            UnhookProcessHandlers(proc)
+            StopProcessInstance(proc)
+            proc.Dispose()
         End If
     End Sub
 

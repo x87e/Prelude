@@ -45,7 +45,7 @@ Public NotInheritable Class ServerLogFile
     Public Sub WriteLine(line As String)
         Try
             If writer Is Nothing Then OpenWriter()
-            writer.WriteLine(DateTime.Now.ToString(TimeStampFormat) & "  " & line)
+            writer.WriteLine(DateTime.Now.ToString(TimeStampFormat, Globalization.CultureInfo.InvariantCulture) & "  " & line)
 
             linesSinceSizeCheck += 1
             If linesSinceSizeCheck >= LinesBetweenSizeChecks Then

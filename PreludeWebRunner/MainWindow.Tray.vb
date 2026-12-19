@@ -30,6 +30,9 @@ Partial Class MainWindow
 
     ''' <summary>The icon by the clock (created once on load).</summary>
     Private trayIcon As WinForms.NotifyIcon
+    Private trayIconImage As System.Drawing.Icon
+    Private trayMenu As WinForms.ContextMenuStrip
+    Private trayBoldOpenFont As System.Drawing.Font
 
     ''' <summary>Right-click menu items that change with the app's state.</summary>
     Private trayRunStopItem As WinForms.ToolStripMenuItem
@@ -63,15 +66,18 @@ Partial Class MainWindow
 
     ''' <summary>Creates the tray icon and its menu. Called once on load.</summary>
     Private Sub InitialiseTray()
+        trayIconImage = LoadTrayIconImage()
+        trayMenu = BuildTrayMenu()
         trayIcon = New WinForms.NotifyIcon() With {
             .Text = TrayToolTipBase,
-            .Icon = LoadTrayIconImage(),
-            .ContextMenuStrip = BuildTrayMenu()
+            .Icon = trayIconImage,
+            .ContextMenuStrip = trayMenu
         }
         AddHandler trayIcon.MouseClick, AddressOf OnTrayIconMouseClick
         AddHandler trayIcon.BalloonTipClicked, Sub(sender As Object, e As EventArgs) BringToFront()
         AddHandler trayIcon.BalloonTipClosed, Sub(sender As Object, e As EventArgs) UpdateTrayIconVisibility()
 
+        ApplyTrayMenuTheme(activeTheme.IsLightMode)
         UpdateTrayIconVisibility()
         UpdateTrayMenu()
     End Sub
@@ -81,6 +87,7 @@ Partial Class MainWindow
     ''' is started a second time (see SingleInstance / Application.xaml.vb).
     ''' </summary>
     Public Sub BringToFront()
+        If hasShutDown Then Return
         Show()
         If WindowState = WindowState.Minimized Then WindowState = WindowState.Normal
         ' Windows doesn't always let a background program come to the front; briefly
@@ -92,14 +99,14 @@ Partial Class MainWindow
     End Sub
 
     ''' <summary>Hides the window, leaving the tray icon (the model keeps running).</summary>
-    Private Sub HideToTray()
+    Private Sub HideToTray(Optional suppressTip As Boolean = False)
         If trayIcon Is Nothing Then Return
         trayIcon.Visible = True
         Hide()
 
-        ' The first time, explain where Prelude went (not when Windows started it straight into the tray -
-        ' a notification at every sign-in would soon get annoying).
-        If Not hasShownTrayTip AndAlso Not StartedByWindows Then
+        ' The first time the user hides Prelude to the tray, explain where it went (skipped when Windows
+        ' started it straight into the tray at sign-in - a notification at every sign-in would get annoying).
+        If Not hasShownTrayTip AndAlso Not suppressTip Then
             hasShownTrayTip = True
             ShowNotification("Prelude is still running", "Click the llama icon to open it again, or right-click it for options.", force:=True)
         End If
@@ -128,16 +135,17 @@ Partial Class MainWindow
         End Using
     End Function
 
-    ''' <summary>Builds the right-click menu (dark, to match Prelude).</summary>
+    ''' <summary>Builds the right-click menu (themed to match Prelude).</summary>
     Private Function BuildTrayMenu() As WinForms.ContextMenuStrip
         Dim menu As New WinForms.ContextMenuStrip() With {
-            .Renderer = New WinForms.ToolStripProfessionalRenderer(New DarkTrayMenuColours()),
+            .Renderer = New WinForms.ToolStripProfessionalRenderer(New TrayMenuColours(isLightMode:=False)),
             .ShowImageMargin = False,
             .ShowCheckMargin = True
         }
 
         Dim openItem = AddTrayMenuItem(menu, "Open Prelude", Sub() BringToFront())
-        openItem.Font = New System.Drawing.Font(openItem.Font, System.Drawing.FontStyle.Bold)
+        trayBoldOpenFont = New System.Drawing.Font(openItem.Font, System.Drawing.FontStyle.Bold)
+        openItem.Font = trayBoldOpenFont
         menu.Items.Add(New WinForms.ToolStripSeparator())
         trayRunStopItem = AddTrayMenuItem(menu, "Run model", AddressOf OnTrayRunStopClick)
         trayOpenChatItem = AddTrayMenuItem(menu, "Open chat", Sub() OpenChatPage())
@@ -152,13 +160,24 @@ Partial Class MainWindow
         Return menu
     End Function
 
-    ''' <summary>Adds one item to the tray menu with light text.</summary>
+    ''' <summary>Adds one item to the tray menu.</summary>
     Private Shared Function AddTrayMenuItem(menu As WinForms.ContextMenuStrip, caption As String, onClick As Action) As WinForms.ToolStripMenuItem
-        Dim item As New WinForms.ToolStripMenuItem(caption) With {.ForeColor = DarkTrayMenuColours.TextColour}
+        Dim item As New WinForms.ToolStripMenuItem(caption) With {.ForeColor = TrayMenuColours.DarkTextColour}
         AddHandler item.Click, Sub(sender As Object, e As EventArgs) onClick()
         menu.Items.Add(item)
         Return item
     End Function
+
+    ''' <summary>Updates the tray menu's background and text colours to match a light or dark theme.</summary>
+    Private Sub ApplyTrayMenuTheme(isLightMode As Boolean)
+        If trayMenu Is Nothing Then Return
+        Dim palette As New TrayMenuColours(isLightMode)
+        trayMenu.Renderer = New WinForms.ToolStripProfessionalRenderer(palette)
+        Dim textColour = If(isLightMode, TrayMenuColours.LightTextColour, TrayMenuColours.DarkTextColour)
+        For Each item In trayMenu.Items.OfType(Of WinForms.ToolStripMenuItem)()
+            item.ForeColor = textColour
+        Next
+    End Sub
 
     ''' <summary>Updates the tray menu captions / ticks and the icon's tooltip to match the current state.</summary>
     Private Sub UpdateTrayMenu()
@@ -297,100 +316,142 @@ Partial Class MainWindow
         hasShutDown = True
 
         If currentAppSettings.RememberWindowPosition Then SaveWindowPlacement()
+        If llamaDownloadCancellation IsNot Nothing Then
+            Try
+                llamaDownloadCancellation.Cancel()
+            Catch ex As ObjectDisposedException
+            End Try
+        End If
         If IsServerActive Then StopServer()
+        ResetStartCancellation()
         LlamaServerProcess.StopAll()
         DeleteApiKeyFile()
         SleepBlocker.Allow()
         CloseServerLogFile()
 
-        If trayIcon IsNot Nothing Then
-            trayIcon.Visible = False
-            trayIcon.Dispose()
-            trayIcon = Nothing
-        End If
+        DisposeTrayResources()
     End Sub
 
 #End Region
 
-#Region "Dark tray menu colours"
+#Region "Tray menu colours"
 
-    ''' <summary>Colours for the tray right-click menu, matching Prelude's dark greyscale theme.</summary>
-    Private NotInheritable Class DarkTrayMenuColours
+    ''' <summary>Colours for the tray right-click menu, matching either dark or light Prelude themes.</summary>
+    Private NotInheritable Class TrayMenuColours
         Inherits WinForms.ProfessionalColorTable
 
-        ''' <summary>Menu text.</summary>
-        Public Shared ReadOnly TextColour As System.Drawing.Color = System.Drawing.Color.FromArgb(&HE2, &HE2, &HE2)
-        ''' <summary>Menu background.</summary>
-        Private Shared ReadOnly BackgroundColour As System.Drawing.Color = System.Drawing.Color.FromArgb(&H1C, &H1C, &H1C)
-        ''' <summary>Item under the mouse.</summary>
-        Private Shared ReadOnly HoverColour As System.Drawing.Color = System.Drawing.Color.FromArgb(&H33, &H33, &H33)
-        ''' <summary>Menu outline and separator lines.</summary>
-        Private Shared ReadOnly LineColour As System.Drawing.Color = System.Drawing.Color.FromArgb(&H3A, &H3A, &H3A)
-        ''' <summary>Background behind a tick.</summary>
-        Private Shared ReadOnly CheckColour As System.Drawing.Color = System.Drawing.Color.FromArgb(&H44, &H44, &H44)
+        Public Shared ReadOnly DarkTextColour As System.Drawing.Color = System.Drawing.Color.FromArgb(&HE2, &HE2, &HE2)
+        Public Shared ReadOnly LightTextColour As System.Drawing.Color = System.Drawing.Color.FromArgb(&H1B, &H1B, &H1B)
+
+        Private ReadOnly backgroundColour As System.Drawing.Color
+        Private ReadOnly hoverColour As System.Drawing.Color
+        Private ReadOnly lineColour As System.Drawing.Color
+        Private ReadOnly checkColour As System.Drawing.Color
+
+        Public Sub New(isLightMode As Boolean)
+            If isLightMode Then
+                backgroundColour = System.Drawing.Color.FromArgb(&HFA, &HFA, &HFA)
+                hoverColour = System.Drawing.Color.FromArgb(&HE6, &HE6, &HE6)
+                lineColour = System.Drawing.Color.FromArgb(&HD4, &HD4, &HD4)
+                checkColour = System.Drawing.Color.FromArgb(&HDC, &HDC, &HDC)
+            Else
+                backgroundColour = System.Drawing.Color.FromArgb(&H1C, &H1C, &H1C)
+                hoverColour = System.Drawing.Color.FromArgb(&H33, &H33, &H33)
+                lineColour = System.Drawing.Color.FromArgb(&H3A, &H3A, &H3A)
+                checkColour = System.Drawing.Color.FromArgb(&H44, &H44, &H44)
+            End If
+        End Sub
 
         Public Overrides ReadOnly Property ToolStripDropDownBackground As System.Drawing.Color
             Get
-                Return BackgroundColour
+                Return backgroundColour
             End Get
         End Property
         Public Overrides ReadOnly Property MenuBorder As System.Drawing.Color
             Get
-                Return LineColour
+                Return lineColour
             End Get
         End Property
         Public Overrides ReadOnly Property MenuItemBorder As System.Drawing.Color
             Get
-                Return HoverColour
+                Return hoverColour
             End Get
         End Property
         Public Overrides ReadOnly Property MenuItemSelected As System.Drawing.Color
             Get
-                Return HoverColour
+                Return hoverColour
             End Get
         End Property
         Public Overrides ReadOnly Property ImageMarginGradientBegin As System.Drawing.Color
             Get
-                Return BackgroundColour
+                Return backgroundColour
             End Get
         End Property
         Public Overrides ReadOnly Property ImageMarginGradientMiddle As System.Drawing.Color
             Get
-                Return BackgroundColour
+                Return backgroundColour
             End Get
         End Property
         Public Overrides ReadOnly Property ImageMarginGradientEnd As System.Drawing.Color
             Get
-                Return BackgroundColour
+                Return backgroundColour
             End Get
         End Property
         Public Overrides ReadOnly Property SeparatorDark As System.Drawing.Color
             Get
-                Return LineColour
+                Return lineColour
             End Get
         End Property
         Public Overrides ReadOnly Property SeparatorLight As System.Drawing.Color
             Get
-                Return LineColour
+                Return lineColour
             End Get
         End Property
         Public Overrides ReadOnly Property CheckBackground As System.Drawing.Color
             Get
-                Return CheckColour
+                Return checkColour
             End Get
         End Property
         Public Overrides ReadOnly Property CheckSelectedBackground As System.Drawing.Color
             Get
-                Return CheckColour
+                Return checkColour
             End Get
         End Property
         Public Overrides ReadOnly Property CheckPressedBackground As System.Drawing.Color
             Get
-                Return CheckColour
+                Return checkColour
             End Get
         End Property
     End Class
 
 #End Region
+
+    ''' <summary>Best-effort removal of the tray icon if an unhandled error closes Prelude.</summary>
+    Friend Sub HideTrayIconOnCrash()
+        Try
+            DisposeTrayResources()
+        Catch ex As Exception
+        End Try
+    End Sub
+
+    Private Sub DisposeTrayResources()
+        If trayIcon IsNot Nothing Then
+            trayIcon.Visible = False
+            trayIcon.Dispose()
+            trayIcon = Nothing
+        End If
+        If trayMenu IsNot Nothing Then
+            trayMenu.Dispose()
+            trayMenu = Nothing
+        End If
+        If trayBoldOpenFont IsNot Nothing Then
+            trayBoldOpenFont.Dispose()
+            trayBoldOpenFont = Nothing
+        End If
+        If trayIconImage IsNot Nothing Then
+            trayIconImage.Dispose()
+            trayIconImage = Nothing
+        End If
+    End Sub
 
 End Class

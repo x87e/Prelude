@@ -42,7 +42,8 @@ Friend NotInheritable Class WindowBackdrop
     ''' </summary>
     Friend Shared Function IsWindows11() As Boolean
         Dim version = GetWindowsVersion()
-        Return version.MajorVersion >= Windows10Or11MajorVersion AndAlso version.BuildNumber >= FirstWindows11Build
+        Return version.MajorVersion > Windows10Or11MajorVersion OrElse
+               (version.MajorVersion = Windows10Or11MajorVersion AndAlso version.BuildNumber >= FirstWindows11Build)
     End Function
 
     ''' <summary>

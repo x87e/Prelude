@@ -35,7 +35,7 @@ Imports System.Threading
 ''' <summary>One downloadable llama.cpp build type (CPU, Vulkan, CUDA...).</summary>
 Public Class LlamaBuildOption
 
-    ' Stable IDs saved in app-settings.json.
+    ' Stable IDs saved in app_config.json.
     Public Const CpuX64Id As String = "cpu-x64"
     Public Const CpuArm64Id As String = "cpu-arm64"
     Public Const VulkanX64Id As String = "vulkan-x64"
@@ -180,8 +180,11 @@ Public NotInheritable Class LlamaCppInstaller
     Private Shared ReadOnly sharedHttpClient As HttpClient = CreateSharedHttpClient()
 
     Private Shared Function CreateSharedHttpClient() As HttpClient
-        ' Make sure TLS 1.2 is allowed (GitHub requires it) on top of whatever Windows enables.
-        ServicePointManager.SecurityProtocol = ServicePointManager.SecurityProtocol Or SecurityProtocolType.Tls12
+        ' Keep SystemDefault (0) untouched on .NET 4.8 so Windows negotiates both TLS 1.2 and TLS 1.3;
+        ' only add Tls12 if something else has already overridden SystemDefault with an explicit protocol mask.
+        If ServicePointManager.SecurityProtocol <> SecurityProtocolType.SystemDefault Then
+            ServicePointManager.SecurityProtocol = ServicePointManager.SecurityProtocol Or SecurityProtocolType.Tls12
+        End If
         Dim client As New HttpClient()
         ' Large downloads can take a while; cancellation is handled by our own token instead.
         client.Timeout = Timeout.InfiniteTimeSpan
@@ -224,9 +227,9 @@ Public NotInheritable Class LlamaCppInstaller
 
     ''' <summary>True if the release has the zip(s) this build needs.</summary>
     Private Shared Function HasDownloadsFor(release As GitHubRelease, build As LlamaBuildOption) As Boolean
-        If FindAsset(release, build.MainAssetPattern) Is Nothing Then Return False
-        If String.IsNullOrEmpty(build.RuntimeAssetPattern) Then Return True
-        Return FindAsset(release, build.RuntimeAssetPattern) IsNot Nothing
+        Dim mainAsset As GitHubAsset = Nothing
+        Dim runtimeAsset As GitHubAsset = Nothing
+        Return TrySelectAssets(release, build, mainAsset, runtimeAsset)
     End Function
 
     ''' <summary>
@@ -274,7 +277,11 @@ Public NotInheritable Class LlamaCppInstaller
 
     Private Shared Function ParseReleaseNumber(tag As String) As Integer
         Dim match = ReleaseTagNumberPattern.Match(If(tag, String.Empty).Trim())
-        Return If(match.Success, Integer.Parse(match.Groups(1).Value), -1)
+        Dim number As Integer
+        If match.Success AndAlso Integer.TryParse(match.Groups(1).Value, Globalization.NumberStyles.None, Globalization.CultureInfo.InvariantCulture, number) Then
+            Return number
+        End If
+        Return -1
     End Function
 
 #End Region
@@ -301,12 +308,12 @@ Public NotInheritable Class LlamaCppInstaller
                                                      targetFolder As String,
                                                      progress As IProgress(Of InstallProgress),
                                                      cancellation As CancellationToken) As Task
-        Dim mainAsset = FindAsset(release, build.MainAssetPattern)
-        If mainAsset Is Nothing Then
+        Dim mainAsset As GitHubAsset = Nothing
+        Dim runtimeAsset As GitHubAsset = Nothing
+        If Not TrySelectAssets(release, build, mainAsset, runtimeAsset) Then
             Throw New InvalidOperationException("Release " & release.BuildTag & " has no '" & build.DisplayName &
                                                 "' download. Try another build type, or the GitHub releases page.")
         End If
-        Dim runtimeAsset = If(String.IsNullOrEmpty(build.RuntimeAssetPattern), Nothing, FindAsset(release, build.RuntimeAssetPattern))
 
         ' Work next to the target (same drive), so the final folder swap is an instant rename.
         Dim parentFolder = Path.GetDirectoryName(Path.GetFullPath(targetFolder).TrimEnd(Path.DirectorySeparatorChar))
@@ -318,9 +325,9 @@ Public NotInheritable Class LlamaCppInstaller
             ' 1. Main build.
             Dim mainZipPath = Path.Combine(workFolder, mainAsset.Name)
             Await DownloadAssetAsync(mainAsset, mainZipPath, progress, cancellation)
-            VerifyDownload(mainAsset, mainZipPath, progress)
+            Await Task.Run(Sub() VerifyDownload(mainAsset, mainZipPath, progress, cancellation), cancellation)
             ReportProgress(progress, "Unzipping " & mainAsset.Name & "...", Nothing)
-            Await Task.Run(Sub() ExtractZipSafely(mainZipPath, extractFolder), cancellation)
+            Await Task.Run(Sub() ExtractZipSafely(mainZipPath, extractFolder, cancellation), cancellation)
 
             ' The zip may hold files at its root or in a sub-folder: use wherever llama-server.exe is.
             Dim serverExe = Directory.GetFiles(extractFolder, AppPaths.LlamaServerExeName, SearchOption.AllDirectories).FirstOrDefault()
@@ -333,21 +340,21 @@ Public NotInheritable Class LlamaCppInstaller
             If runtimeAsset IsNot Nothing Then
                 Dim runtimeZipPath = Path.Combine(workFolder, runtimeAsset.Name)
                 Await DownloadAssetAsync(runtimeAsset, runtimeZipPath, progress, cancellation)
-                VerifyDownload(runtimeAsset, runtimeZipPath, progress)
+                Await Task.Run(Sub() VerifyDownload(runtimeAsset, runtimeZipPath, progress, cancellation), cancellation)
                 ReportProgress(progress, "Unzipping " & runtimeAsset.Name & "...", Nothing)
-                Await Task.Run(Sub() ExtractZipSafely(runtimeZipPath, builtFolder), cancellation)
+                Await Task.Run(Sub() ExtractZipSafely(runtimeZipPath, builtFolder, cancellation), cancellation)
             End If
 
-            ' 3. Record what was installed, then swap it into place.
+            ' 3. Record what was installed, then swap it into place (off the UI thread).
             Dim info As New LlamaInstallInfo With {
                 .ReleaseTag = release.BuildTag,
                 .BuildId = build.Id,
-                .InstalledUtc = DateTime.UtcNow.ToString("o")
+                .InstalledUtc = DateTime.UtcNow.ToString("o", Globalization.CultureInfo.InvariantCulture)
             }
             JsonFile.Save(Path.Combine(builtFolder, AppPaths.InstallInfoFileName), info)
 
             ReportProgress(progress, "Installing...", Nothing)
-            ReplaceFolder(builtFolder, targetFolder)
+            Await Task.Run(Sub() ReplaceFolder(builtFolder, targetFolder))
             ReportProgress(progress, "Installed llama.cpp " & release.BuildTag & ".", 1.0)
         Finally
             ' Always tidy up the downloaded zips and temporary files.
@@ -359,13 +366,67 @@ Public NotInheritable Class LlamaCppInstaller
         End Try
     End Function
 
-    ''' <summary>Finds the asset whose file name matches the pattern (highest version if several).</summary>
-    Private Shared Function FindAsset(release As GitHubRelease, namePattern As String) As GitHubAsset
-        If release.Assets Is Nothing Then Return Nothing
+    ''' <summary>Extracts embedded CUDA version numbers such as "12.4.1" from an asset name (0.0 if none).</summary>
+    Private Shared ReadOnly CudaVersionPattern As New Regex("cuda-(\d+(?:\.\d+)+)", RegexOptions.IgnoreCase)
+
+    ''' <summary>
+    ''' Picks the main zip (and matching runtime zip, for CUDA) for a build, comparing version numbers
+    ''' numerically (so 12.10 beats 12.4) and pairing main + cudart zips of the same CUDA version.
+    ''' </summary>
+    Private Shared Function TrySelectAssets(release As GitHubRelease,
+                                            build As LlamaBuildOption,
+                                            ByRef mainAsset As GitHubAsset,
+                                            ByRef runtimeAsset As GitHubAsset) As Boolean
+        mainAsset = Nothing
+        runtimeAsset = Nothing
+        If release Is Nothing OrElse release.Assets Is Nothing Then Return False
+
+        Dim mainMatches = MatchingAssetsSortedByVersion(release.Assets, build.MainAssetPattern)
+        If mainMatches.Count = 0 Then Return False
+
+        If String.IsNullOrEmpty(build.RuntimeAssetPattern) Then
+            mainAsset = mainMatches.Last()
+            Return True
+        End If
+
+        Dim runtimeMatches = MatchingAssetsSortedByVersion(release.Assets, build.RuntimeAssetPattern)
+        If runtimeMatches.Count = 0 Then Return False
+
+        ' Prefer the highest main CUDA build that has a runtime zip with the same major.minor CUDA version.
+        For index = mainMatches.Count - 1 To 0 Step -1
+            Dim candidateMain = mainMatches(index)
+            Dim mainVer = ParseAssetCudaVersion(candidateMain.Name)
+            Dim exactRuntime = runtimeMatches.LastOrDefault(Function(rt)
+                                                                Dim rtVer = ParseAssetCudaVersion(rt.Name)
+                                                                Return rtVer.Major = mainVer.Major AndAlso rtVer.Minor = mainVer.Minor
+                                                            End Function)
+            If exactRuntime IsNot Nothing Then
+                mainAsset = candidateMain
+                runtimeAsset = exactRuntime
+                Return True
+            End If
+        Next
+
+        ' Fallback if only major CUDA version matches (e.g. cudart-12.4 with cuda-12.8).
+        mainAsset = mainMatches.Last()
+        runtimeAsset = runtimeMatches.Last()
+        Return True
+    End Function
+
+    Private Shared Function MatchingAssetsSortedByVersion(assets As List(Of GitHubAsset), namePattern As String) As List(Of GitHubAsset)
         Dim matcher As New Regex(namePattern, RegexOptions.IgnoreCase)
-        Return release.Assets.Where(Function(asset) matcher.IsMatch(asset.Name)) _
-                             .OrderBy(Function(asset) asset.Name, StringComparer.OrdinalIgnoreCase) _
-                             .LastOrDefault()
+        Return assets.
+            Where(Function(asset) asset IsNot Nothing AndAlso Not String.IsNullOrEmpty(asset.Name) AndAlso matcher.IsMatch(asset.Name)).
+            OrderBy(Function(asset) ParseAssetCudaVersion(asset.Name)).
+            ThenBy(Function(asset) asset.Name, StringComparer.OrdinalIgnoreCase).
+            ToList()
+    End Function
+
+    Private Shared Function ParseAssetCudaVersion(assetName As String) As Version
+        Dim match = CudaVersionPattern.Match(If(assetName, String.Empty))
+        Dim parsed As Version = Nothing
+        If match.Success AndAlso Version.TryParse(match.Groups(1).Value, parsed) Then Return parsed
+        Return New Version(0, 0)
     End Function
 
     ''' <summary>Streams a file to disk, reporting progress as it goes.</summary>
@@ -390,9 +451,11 @@ Public NotInheritable Class LlamaCppInstaller
 
                         If progressTimer.ElapsedMilliseconds >= ProgressIntervalMilliseconds Then
                             progressTimer.Restart()
-                            Dim fraction As Double? = If(totalBytes > 0, CType(receivedBytes / totalBytes, Double?), Nothing)
-                            ReportProgress(progress, "Downloading " & asset.Name & ": " &
-                                           ModelCatalog.FormatSize(receivedBytes) & " of " & ModelCatalog.FormatSize(totalBytes), fraction)
+                            Dim fraction As Double? = If(totalBytes > 0, CType(Math.Min(1.0, receivedBytes / CDbl(totalBytes)), Double?), Nothing)
+                            Dim sizeProgress = If(totalBytes > 0,
+                                                  ModelCatalog.FormatSize(receivedBytes) & " of " & ModelCatalog.FormatSize(totalBytes),
+                                                  ModelCatalog.FormatSize(receivedBytes))
+                            ReportProgress(progress, "Downloading " & asset.Name & ": " & sizeProgress, fraction)
                         End If
                     Loop
                 End Using
@@ -404,7 +467,10 @@ Public NotInheritable Class LlamaCppInstaller
     ''' Checks the file is complete (size) and undamaged (SHA-256), comparing with GitHub's published values.
     ''' Throws if either check fails - the file is then never installed.
     ''' </summary>
-    Private Shared Sub VerifyDownload(asset As GitHubAsset, filePath As String, progress As IProgress(Of InstallProgress))
+    Private Shared Sub VerifyDownload(asset As GitHubAsset, filePath As String,
+                                      progress As IProgress(Of InstallProgress),
+                                      cancellation As CancellationToken)
+        cancellation.ThrowIfCancellationRequested()
         ReportProgress(progress, "Checking " & asset.Name & "...", Nothing)
 
         Dim actualSize = New FileInfo(filePath).Length
@@ -421,7 +487,17 @@ Public NotInheritable Class LlamaCppInstaller
         Dim actualHash As String
         Using hasher = SHA256.Create()
             Using fileStream = File.OpenRead(filePath)
-                actualHash = BitConverter.ToString(hasher.ComputeHash(fileStream)).Replace("-", String.Empty)
+                Dim buffer(DownloadBufferBytes - 1) As Byte
+                Do
+                    cancellation.ThrowIfCancellationRequested()
+                    Dim bytesRead = fileStream.Read(buffer, 0, buffer.Length)
+                    If bytesRead <= 0 Then
+                        hasher.TransformFinalBlock(buffer, 0, 0)
+                        Exit Do
+                    End If
+                    hasher.TransformBlock(buffer, 0, bytesRead, Nothing, 0)
+                Loop
+                actualHash = BitConverter.ToString(hasher.Hash).Replace("-", String.Empty)
             End Using
         End Using
 
@@ -435,10 +511,11 @@ Public NotInheritable Class LlamaCppInstaller
     ''' Unzips, overwriting existing files, and refuses any entry that would land outside the
     ''' destination folder (protection against malicious "../" paths in a zip).
     ''' </summary>
-    Private Shared Sub ExtractZipSafely(zipPath As String, destinationFolder As String)
+    Private Shared Sub ExtractZipSafely(zipPath As String, destinationFolder As String, cancellation As CancellationToken)
         Dim destinationRoot = Path.GetFullPath(destinationFolder).TrimEnd(Path.DirectorySeparatorChar) & Path.DirectorySeparatorChar
         Using archive = ZipFile.OpenRead(zipPath)
             For Each entry In archive.Entries
+                cancellation.ThrowIfCancellationRequested()
                 Dim entryPath = Path.GetFullPath(Path.Combine(destinationRoot, entry.FullName))
                 If Not entryPath.StartsWith(destinationRoot, StringComparison.OrdinalIgnoreCase) Then
                     Throw New InvalidOperationException("Unsafe path in zip file: " & entry.FullName)
@@ -461,7 +538,7 @@ Public NotInheritable Class LlamaCppInstaller
     ''' </summary>
     Private Shared Sub ReplaceFolder(newFolder As String, targetFolder As String)
         Dim fullTarget = Path.GetFullPath(targetFolder).TrimEnd(Path.DirectorySeparatorChar)
-        Dim backupFolder = fullTarget & ".old-" & DateTime.Now.ToString("yyyyMMddHHmmss")
+        Dim backupFolder = fullTarget & ".old-" & DateTime.Now.ToString("yyyyMMddHHmmss", Globalization.CultureInfo.InvariantCulture)
         Dim hadPreviousInstall = Directory.Exists(fullTarget)
 
         If hadPreviousInstall Then
@@ -477,7 +554,13 @@ Public NotInheritable Class LlamaCppInstaller
             Directory.Move(newFolder, fullTarget)
         Catch
             ' Put the previous install back so the app keeps working.
-            If hadPreviousInstall AndAlso Not Directory.Exists(fullTarget) Then Directory.Move(backupFolder, fullTarget)
+            If hadPreviousInstall AndAlso Not Directory.Exists(fullTarget) Then
+                Try
+                    Directory.Move(backupFolder, fullTarget)
+                Catch restoreError As Exception
+                    Debug.WriteLine("Could not restore previous llama folder: " & restoreError.Message)
+                End Try
+            End If
             Throw
         End Try
 

@@ -22,10 +22,11 @@
 '      tools/call                -> run the tool, reply with its text
 '  Anything else with an id gets a "method not found" error.
 '
-'  Settings (provider, key, limits) are read from app-settings.json next
+'  Settings (provider, key, limits) are read from app_config.json next
 '  to the .exe, so nothing secret appears on any command line.
 ' =====================================================================
 
+Imports System.Globalization
 Imports System.IO
 Imports System.Text
 Imports System.Threading
@@ -55,8 +56,13 @@ Public NotInheritable Class McpWebServer
     Private Const JsonRpcVersion As String = "2.0"
 
     ' Standard JSON-RPC error codes.
+    Private Const InvalidRequestCode As Integer = -32600
     Private Const MethodNotFoundCode As Integer = -32601
     Private Const ParseErrorCode As Integer = -32700
+
+    ''' <summary>Cached settings + last modified time of app_config.json, so option changes apply on the next tool call.</summary>
+    Private Shared cachedWebService As WebSearchService
+    Private Shared cachedSettingsTimestampUtc As DateTime = DateTime.MinValue
 
 #End Region
 
@@ -65,7 +71,6 @@ Public NotInheritable Class McpWebServer
     ''' </summary>
     Public Shared Function Run() As Integer
         Dim serializer As New JavaScriptSerializer() With {.MaxJsonLength = Integer.MaxValue}
-        Dim webService As New WebSearchService(AppSettings.LoadOrDefault())
 
         ' UTF-8 without a byte-order mark, "\n" line endings, flushed after every message.
         Using input As New StreamReader(Console.OpenStandardInput(), New UTF8Encoding(False))
@@ -78,7 +83,7 @@ Public NotInheritable Class McpWebServer
                     If line Is Nothing Then Exit Do            ' llama-server closed the pipe: time to exit.
                     If line.Trim().Length = 0 Then Continue Do
 
-                    Dim reply = HandleMessage(line, serializer, webService)
+                    Dim reply = HandleMessage(line, serializer)
                     If reply IsNot Nothing Then output.WriteLine(serializer.Serialize(reply))
                 Loop
             End Using
@@ -87,24 +92,47 @@ Public NotInheritable Class McpWebServer
         Return 0
     End Function
 
+    ''' <summary>Returns a WebSearchService using the latest app_config.json (reloaded only when the file changes).</summary>
+    Private Shared Function GetWebService() As WebSearchService
+        Dim currentWriteUtc = DateTime.MinValue
+        Try
+            If File.Exists(AppPaths.AppSettingsFile) Then
+                currentWriteUtc = File.GetLastWriteTimeUtc(AppPaths.AppSettingsFile)
+            End If
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+        End Try
+
+        If cachedWebService Is Nothing OrElse currentWriteUtc <> cachedSettingsTimestampUtc Then
+            cachedWebService = New WebSearchService(AppSettings.LoadOrDefault())
+            cachedSettingsTimestampUtc = currentWriteUtc
+        End If
+        Return cachedWebService
+    End Function
+
 #Region "Message handling"
 
     ''' <summary>Handles one incoming message; returns the reply object, or Nothing for notifications.</summary>
-    Private Shared Function HandleMessage(line As String, serializer As JavaScriptSerializer, webService As WebSearchService) As Object
+    Private Shared Function HandleMessage(line As String, serializer As JavaScriptSerializer) As Object
         Dim message As Dictionary(Of String, Object)
         Try
             message = TryCast(serializer.DeserializeObject(line), Dictionary(Of String, Object))
-        Catch ex As ArgumentException
+        Catch ex As Exception When TypeOf ex Is ArgumentException OrElse TypeOf ex Is InvalidOperationException
             Return ErrorReply(Nothing, ParseErrorCode, "Invalid JSON: " & ex.Message)
         End Try
         If message Is Nothing Then Return ErrorReply(Nothing, ParseErrorCode, "Expected a JSON object.")
 
         Dim id = GetValue(message, "id")
-        Dim method = CStr(GetValue(message, "method"))
-        Dim parameters = TryCast(GetValue(message, "params"), Dictionary(Of String, Object))
-
-        ' Messages without an id are notifications (or replies to us): never answered.
+        ' Messages without an id are notifications (or replies to us): JSON-RPC 2.0 never answers them.
         Dim isNotification = Not message.ContainsKey("id")
+        If isNotification Then Return Nothing
+
+        Dim methodValue = GetValue(message, "method")
+        Dim method = TryCast(methodValue, String)
+        If String.IsNullOrEmpty(method) Then
+            Return ErrorReply(id, InvalidRequestCode, "Missing or invalid 'method' string.")
+        End If
+
+        Dim parameters = TryCast(GetValue(message, "params"), Dictionary(Of String, Object))
 
         Select Case method
             Case "initialize"
@@ -114,16 +142,15 @@ Public NotInheritable Class McpWebServer
             Case "tools/list"
                 Return ResultReply(id, New Dictionary(Of String, Object) From {{"tools", BuildToolDefinitions()}})
             Case "tools/call"
-                Return ResultReply(id, RunTool(parameters, webService))
+                Return ResultReply(id, RunTool(parameters, GetWebService()))
             Case Else
-                If isNotification Then Return Nothing
                 Return ErrorReply(id, MethodNotFoundCode, "Unknown method: " & method)
         End Select
     End Function
 
     ''' <summary>Reply to "initialize": agree the protocol version and say we provide tools.</summary>
     Private Shared Function BuildInitializeResult(parameters As Dictionary(Of String, Object)) As Dictionary(Of String, Object)
-        Dim requestedVersion = CStr(GetValue(parameters, "protocolVersion"))
+        Dim requestedVersion = TryCast(GetValue(parameters, "protocolVersion"), String)
         Return New Dictionary(Of String, Object) From {
             {"protocolVersion", If(String.IsNullOrEmpty(requestedVersion), DefaultProtocolVersion, requestedVersion)},
             {"capabilities", New Dictionary(Of String, Object) From {{"tools", New Dictionary(Of String, Object)()}}},
@@ -136,7 +163,7 @@ Public NotInheritable Class McpWebServer
     ''' when to search, so they say plainly when to use each tool and include today's date.
     ''' </summary>
     Private Shared Function BuildToolDefinitions() As Object()
-        Dim today = DateTime.Now.ToString("dddd d MMMM yyyy")
+        Dim today = DateTime.Now.ToString("dddd d MMMM yyyy", CultureInfo.InvariantCulture)
 
         Dim searchTool As New Dictionary(Of String, Object) From {
             {"name", SearchToolName},
@@ -173,19 +200,19 @@ Public NotInheritable Class McpWebServer
     ''' isError = true, so the model can read what went wrong and try something else.
     ''' </summary>
     Private Shared Function RunTool(parameters As Dictionary(Of String, Object), webService As WebSearchService) As Dictionary(Of String, Object)
-        Dim toolName = CStr(GetValue(parameters, "name"))
+        Dim toolName = ReadStringArgument(parameters, "name")
         Dim arguments = TryCast(GetValue(parameters, "arguments"), Dictionary(Of String, Object))
 
         Try
             Select Case toolName
                 Case SearchToolName
-                    Dim query = CStr(GetValue(arguments, "query"))
+                    Dim query = ReadStringArgument(arguments, "query")
                     ' Task.Run keeps the async web code off this thread, so waiting for it here can't deadlock.
                     Dim results = Task.Run(Function() webService.SearchAsync(query, CancellationToken.None)).GetAwaiter().GetResult()
                     Return ToolResult(WebSearchService.FormatResults(query, results), isError:=False)
 
                 Case FetchPageToolName
-                    Dim address = CStr(GetValue(arguments, "url"))
+                    Dim address = ReadStringArgument(arguments, "url")
                     Dim pageText = Task.Run(Function() webService.FetchPageTextAsync(address, CancellationToken.None)).GetAwaiter().GetResult()
                     Return ToolResult(pageText, isError:=False)
 
@@ -195,6 +222,16 @@ Public NotInheritable Class McpWebServer
         Catch ex As Exception
             Return ToolResult("Web access failed: " & ex.Message, isError:=True)
         End Try
+    End Function
+
+    ''' <summary>Reads a string argument safely (converts simple numbers/booleans, returns "" for missing or complex objects).</summary>
+    Private Shared Function ReadStringArgument(container As Dictionary(Of String, Object), key As String) As String
+        Dim raw = GetValue(container, key)
+        If raw Is Nothing Then Return String.Empty
+        Dim asString = TryCast(raw, String)
+        If asString IsNot Nothing Then Return asString
+        If TypeOf raw Is ValueType Then Return Convert.ToString(raw, CultureInfo.InvariantCulture)
+        Return String.Empty
     End Function
 
 #End Region

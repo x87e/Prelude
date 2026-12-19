@@ -25,6 +25,9 @@ Class LlamaSetupDialog
     ''' <summary>Set while a download is running, so closing the dialog can cancel it.</summary>
     Private downloadCancellation As CancellationTokenSource
 
+    ''' <summary>True when the user closed the window mid-download (waits for clean-up before finishing close).</summary>
+    Private closeAfterCancellation As Boolean
+
     ''' <summary>The user's choice, read by MainWindow after the dialog closes.</summary>
     Public Property Choice As LlamaSetupChoice = LlamaSetupChoice.NotNow
 
@@ -43,6 +46,16 @@ Class LlamaSetupDialog
 
         setup_build_selector.ItemsSource = LlamaBuildOption.All
         setup_build_selector.SelectedItem = LlamaBuildOption.FindById(settings.LlamaBuildId)
+
+        Dim scale = ThemeManager.ActiveUiScaleFactor
+        If scale <> 1.0 Then
+            Width *= scale
+            setup_root.LayoutTransform = New ScaleTransform(scale, scale)
+        End If
+    End Sub
+
+    Private Sub OnDialogSourceInitialized(sender As Object, e As EventArgs) Handles Me.SourceInitialized
+        WindowBackdrop.ApplyWindows11Frame(Me, useDarkMode:=Not ThemeManager.ActiveIsLightMode)
     End Sub
 
 #Region "Buttons"
@@ -56,24 +69,33 @@ Class LlamaSetupDialog
         TrySaveSettings()
 
         SetBusy(True)
-        downloadCancellation = New CancellationTokenSource()
+        closeAfterCancellation = False
+        Dim cts As New CancellationTokenSource()
+        downloadCancellation = cts
         Dim progressReporter As New Progress(Of InstallProgress)(AddressOf ShowProgress)
 
+        Dim shouldCloseDialog = False
         Try
             InstalledReleaseTag = Await LlamaCppInstaller.DownloadAndInstallLatestAsync(
-                build, AppPaths.DefaultLlamaFolder, progressReporter, downloadCancellation.Token)
+                build, AppPaths.DefaultLlamaFolder, progressReporter, cts.Token)
             Choice = LlamaSetupChoice.Downloaded
-            Close()
+            shouldCloseDialog = True
         Catch ex As OperationCanceledException
             setup_status.Text = "Download cancelled."
             SetBusy(False)
+            If closeAfterCancellation Then
+                Choice = LlamaSetupChoice.NotNow
+                shouldCloseDialog = True
+            End If
         Catch ex As Exception
             setup_status.Text = "Download failed: " & ex.Message
             SetBusy(False)
         Finally
-            downloadCancellation.Dispose()
             downloadCancellation = Nothing
+            cts.Dispose()
         End Try
+
+        If shouldCloseDialog Then Close()
     End Sub
 
     Private Sub OnUseOwnFolderClick(sender As Object, e As RoutedEventArgs) Handles setup_use_own_folder.Click
@@ -100,14 +122,19 @@ Class LlamaSetupDialog
 
 #Region "Helpers"
 
-    ''' <summary>Closing the dialog mid-download cancels the download.</summary>
+    ''' <summary>Closing the dialog mid-download cancels the download and waits for temporary files to be tidied up.</summary>
     Private Sub OnDialogClosing(sender As Object, e As ComponentModel.CancelEventArgs) Handles Me.Closing
-        If downloadCancellation IsNot Nothing Then downloadCancellation.Cancel()
+        If downloadCancellation IsNot Nothing Then
+            closeAfterCancellation = True
+            setup_status.Text = "Cancelling download..."
+            downloadCancellation.Cancel()
+            e.Cancel = True
+        End If
     End Sub
 
     ''' <summary>The dialog has no title bar, so it can be dragged by any empty area.</summary>
     Private Sub OnDialogDragAreaMouseDown(sender As Object, e As MouseButtonEventArgs) Handles Me.MouseLeftButtonDown
-        DragMove()
+        If e.LeftButton = MouseButtonState.Pressed Then DragMove()
     End Sub
 
     ''' <summary>While downloading: show progress, disable the other choices, "Not now" becomes "Cancel".</summary>

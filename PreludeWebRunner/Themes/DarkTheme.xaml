@@ -71,7 +71,7 @@
     <sys:Double x:Key="ModelSelectorHeight">40</sys:Double>
     <sys:Double x:Key="ModelSelectorMinimumWidth">120</sys:Double>
     <sys:Double x:Key="ModelSelectorMaxDropDownHeight">320</sys:Double>
-    <!-- Thin vertical divider between broadcast_model and quick_settings -->
+    <!-- Thin vertical divider between broadcast_model and open_model_chat -->
     <sys:Double x:Key="ToolbarSeparatorWidth">1</sys:Double>
     <sys:Double x:Key="ToolbarSeparatorHeight">30</sys:Double>
     <!-- advanced_settings bar (under the toolbar, from the dropdown's left edge to the Run button's right edge) -->
@@ -180,9 +180,6 @@
     <SolidColorBrush x:Key="CaptionCloseHoverBrush" Color="#FFC42B1C" />
     <SolidColorBrush x:Key="CaptionClosePressedBrush" Color="#FF9E2418" />
 
-    <!-- Placeholder outline for the (empty for now) advanced settings panel -->
-    <SolidColorBrush x:Key="PlaceholderOutlineBrush" Color="#FF2E2E2E" />
-
     <!-- Keyboard focus ring -->
     <SolidColorBrush x:Key="FocusRingBrush" Color="#FF8C8C8C" />
 
@@ -254,7 +251,7 @@
         </Style.Triggers>
     </Style>
 
-    <!-- Square icon-only buttons (web_access, broadcast_model, quick_settings).
+    <!-- Square icon-only buttons (web_access, broadcast_model, open_model_chat).
          The button's Content is a single icon-font character, so the font is set here. -->
     <Style x:Key="ToolbarIconButtonStyle" TargetType="Button" BasedOn="{StaticResource RoundedButtonBaseStyle}">
         <Setter Property="Width" Value="{StaticResource ToolbarIconButtonSize}" />
@@ -264,7 +261,7 @@
         <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
 
-    <!-- The wide run_model button with its slate-blue accent -->
+    <!-- The wide run_model button -->
     <Style x:Key="RunButtonStyle" TargetType="Button" BasedOn="{StaticResource RoundedButtonBaseStyle}">
         <Setter Property="Width" Value="{StaticResource RunButtonWidth}" />
         <Setter Property="Height" Value="{StaticResource RunButtonHeight}" />
@@ -478,7 +475,7 @@
                                           ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
                                           ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
                                           Margin="{StaticResource ModelSelectorContentPadding}"
-                                          HorizontalAlignment="Left"
+                                          HorizontalAlignment="Stretch"
                                           VerticalAlignment="Center" />
 
                         <!-- The drop-down list itself. "PART_Popup" is a required name WPF looks for. -->
@@ -531,7 +528,6 @@
     <sys:String x:Key="GlyphSampling">&#xE9E9;</sys:String>
     <sys:String x:Key="GlyphPenalties">&#xE8EE;</sys:String>
     <sys:String x:Key="GlyphOutput">&#xE943;</sys:String>
-    <sys:String x:Key="GlyphServerLog">&#xE9D9;</sys:String>
     <!-- llama.cpp & Folders: folder icon (E8B7). The gear now belongs to the Application section. -->
     <sys:String x:Key="GlyphEngine">&#xE8B7;</sys:String>
     <!-- Application (Prelude's own settings): gear icon (E713) -->

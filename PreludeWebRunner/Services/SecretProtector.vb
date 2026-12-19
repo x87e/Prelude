@@ -2,11 +2,11 @@
 '  SecretProtector.vb
 '  ---------------------------------------------------------------------
 '  Encrypts the Broadcast password and the Brave API key before they are
-'  written to app-settings.json, using Windows' built-in Data Protection
+'  written to app_config.json, using Windows' built-in Data Protection
 '  API (DPAPI, "CurrentUser" scope).
 '
 '    * Only the same Windows account on the same PC can decrypt them, so
-'      copying app-settings.json elsewhere doesn't reveal them.
+'      copying app_config.json elsewhere doesn't reveal them.
 '    * No password or key file to manage - Windows looks after the key.
 '    * Prelude's web tool server (started by llama-server as the same
 '      user) can still decrypt the Brave key when it needs it.

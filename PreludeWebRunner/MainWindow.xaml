@@ -50,8 +50,7 @@
                       UseAeroCaptionButtons="False" />
     </WindowChrome.WindowChrome>
 
-    <!-- Outer border: draws a 1-DIP outline on Windows 10 (thickness set in code; Windows 11 draws its own).
-         Its Margin is also adjusted in code when maximised, so nothing is cut off at the screen edges. -->
+    <!-- Outer border: draws a 1-DIP outline on Windows 10 (thickness set in code; Windows 11 draws its own). -->
     <Border x:Name="window_outline"
             BorderBrush="{DynamicResource WindowOutlineBrush}"
             BorderThickness="0">
@@ -88,22 +87,29 @@
 
                 <!-- Window title (bound to the Window's Title property so it only needs changing in one place),
                      then the model-loading percentage, shown only while a model loads
-                     (e.g. "Loading Qwen3 8B Q4_K_M... 42%"; updated in MainWindow.Server.vb). -->
-                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                     (e.g. "Loading Qwen3 8B Q4_K_M... 42%"; updated in MainWindow.Server.vb).
+                     Uses a Grid (not a horizontal StackPanel) so TextTrimming="CharacterEllipsis" works on narrow windows. -->
+                <Grid Grid.Column="1" VerticalAlignment="Center">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
                     <TextBlock x:Name="title_bar_text"
+                               Grid.Column="0"
                                Text="{Binding Title, RelativeSource={RelativeSource AncestorType=Window}}"
                                FontSize="{StaticResource TitleBarFontSize}"
                                Foreground="{DynamicResource TextPrimaryBrush}"
                                VerticalAlignment="Center"
                                TextTrimming="CharacterEllipsis" />
                     <TextBlock x:Name="title_bar_loading_text"
+                               Grid.Column="1"
                                FontSize="{StaticResource TitleBarFontSize}"
                                Foreground="{DynamicResource TextSecondaryBrush}"
                                Margin="{StaticResource TitleBarStatusMargin}"
                                VerticalAlignment="Center"
                                TextTrimming="CharacterEllipsis"
                                Visibility="Collapsed" />
-                </StackPanel>
+                </Grid>
 
                 <!-- Caption buttons. Glyphs: E921 = minimise, E922 = maximise (E923 = restore, swapped in code), E8BB = close -->
                 <StackPanel x:Name="caption_buttons"
@@ -219,7 +225,7 @@
                                                 <ColumnDefinition Width="*" />     <!-- model name -->
                                                 <ColumnDefinition Width="Auto" />  <!-- vision eye -->
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock Text="{Binding DisplayName}" />
+                                            <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
                                             <TextBlock x:Name="vision_tag"
                                                        Grid.Column="1"
                                                        Text="{StaticResource GlyphVision}"
@@ -437,7 +443,7 @@
                                                 <StackPanel>
                                                     <local:SettingRow Label="Profile name"
                                                                       Description="Saving under a new name makes a new profile; saving under an existing name updates it.">
-                                                        <TextBox x:Name="profile_name_text" />
+                                                        <TextBox x:Name="profile_name_text" MaxLength="60" />
                                                     </local:SettingRow>
                                                     <!-- Description is filled in from code with the selected model's file name. -->
                                                     <local:SettingRow x:Name="profile_auto_use_row" Label="Use automatically for this model"
@@ -801,7 +807,7 @@
                                             <Border Style="{StaticResource SettingsGroupStyle}">
                                                 <StackPanel>
                                                     <local:SettingRow Label="Web Access"
-                                                                      Description="Give the model web search and page-reading tools. Applies when the model starts; a running model is restarted for you.">
+                                                                      Description="Give the model web search and page-reading tools. Applies when the model starts (offers to restart if a model is already running).">
                                                         <CheckBox x:Name="web_access_switch" Style="{StaticResource ToggleSwitchStyle}" />
                                                     </local:SettingRow>
                                                     <local:SettingRow Label="Search provider"
@@ -810,7 +816,8 @@
                                                     </local:SettingRow>
                                                     <local:SettingRow Label="Brave Search API key" ControlWidth="320"
                                                                       Description="Only used with Brave (free tier available from brave.com/search/api). Saved encrypted for your Windows account.">
-                                                        <TextBox x:Name="brave_api_key_text" FontFamily="{StaticResource MonoFontFamily}" />
+                                                        <TextBox x:Name="brave_api_key_text" FontFamily="{StaticResource MonoFontFamily}"
+                                                                 local:InputRestriction.Mode="Password" />
                                                     </local:SettingRow>
                                                     <local:SettingRow Label="SearXNG address" ControlWidth="320"
                                                                       Description="Only used with SearXNG, e.g. http://127.0.0.1:8888. JSON output must be enabled in its settings.">
@@ -863,7 +870,7 @@
                                             <Border Style="{StaticResource SettingsGroupStyle}">
                                                 <StackPanel>
                                                     <local:SettingRow Label="Broadcast on this network"
-                                                                      Description="Listen on all network adapters instead of only this PC. Applies when the model starts; a running model is restarted for you.">
+                                                                      Description="Listen on all network adapters instead of only this PC. Applies when the model starts (offers to restart if a model is already running).">
                                                         <CheckBox x:Name="broadcast_switch" Style="{StaticResource ToggleSwitchStyle}" />
                                                     </local:SettingRow>
                                                     <local:SettingRow Label="Require password"
@@ -936,7 +943,7 @@
                                     </ScrollViewer>
 
                                     <!-- ===================== APPLICATION (Prelude's own settings + Server Log) =====================
-                                         Every option here is saved to app-settings.json as soon as it changes and applies
+                                         Every option here is saved to app_config.json as soon as it changes and applies
                                          straight away (handled in MainWindow.Application.vb / MainWindow.Tray.vb).
                                          The Server Log is the last section on this page. -->
                                     <ScrollViewer x:Name="page_application" VerticalScrollBarVisibility="Auto" Focusable="False" Visibility="Collapsed">
@@ -1035,7 +1042,7 @@
                                             <Border Style="{StaticResource SettingsGroupStyle}">
                                                 <StackPanel>
                                                     <local:SettingRow Label="Theme"
-                                                                      Description="Prelude, Dark, Light, Cyber Magenta, Electric Cyan or Amber.">
+                                                                      Description="Prelude, Dark, Light, Cyber Magenta, Electric Cyan, Amber, or Custom (stored in app_themes.json next to Prelude, where you can also add extra themes).">
                                                         <ComboBox x:Name="app_theme_selector" Style="{StaticResource SettingComboBoxStyle}" />
                                                     </local:SettingRow>
                                                     <local:SettingRow Label="Show the llama logo"

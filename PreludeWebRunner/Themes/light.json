@@ -2,7 +2,7 @@
   "name": "Light",
   "mode": "light",
   "logo": "darkgrey",
-  "about": "Light greyscale theme. Windows draws Mica / blur in their light versions with this theme.",
+  "about": "Light greyscale theme. On Windows 11 the window border is drawn in light mode to match.",
   "colors": {
     "TitleBarTint": "#59FFFFFF",
     "MainPanelTint": "#8CF3F3F3",
@@ -32,7 +32,6 @@
     "CaptionButtonPressed": "#0F000000",
     "CaptionCloseHover": "#FFC42B1C",
     "CaptionClosePressed": "#FF9E2418",
-    "PlaceholderOutline": "#FFD4D4D4",
     "FocusRing": "#FF6E6E6E",
     "TextDescription": "#FF6B6B6B",
     "NavRailBackground": "#FFECECEC",

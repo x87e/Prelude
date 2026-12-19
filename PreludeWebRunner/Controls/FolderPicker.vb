@@ -48,9 +48,16 @@ Public NotInheritable Class FolderPicker
     ''' <param name="title">Text in the dialog's title bar.</param>
     ''' <param name="initialFolder">Folder to open in (ignored if empty or missing).</param>
     Public Shared Function PickFolder(owner As Window, title As String, initialFolder As String) As String
-        Dim dialogObject As Object = Activator.CreateInstance(Type.GetTypeFromCLSID(FileOpenDialogClassId))
-        Dim dialog = DirectCast(dialogObject, IFileOpenDialog)
+        Dim dialogType = Type.GetTypeFromCLSID(FileOpenDialogClassId)
+        If dialogType Is Nothing Then Return Nothing
+
+        Dim dialogObject As Object = Nothing
+        Dim startItem As IShellItem = Nothing
+        Dim chosenItem As IShellItem = Nothing
         Try
+            dialogObject = Activator.CreateInstance(dialogType)
+            Dim dialog = DirectCast(dialogObject, IFileOpenDialog)
+
             ' Folder mode + real folders only (keep any options Windows set by default).
             Dim currentOptions As UInteger
             dialog.GetOptions(currentOptions)
@@ -59,27 +66,30 @@ Public NotInheritable Class FolderPicker
 
             ' Start in the given folder if it exists.
             If Not String.IsNullOrWhiteSpace(initialFolder) AndAlso IO.Directory.Exists(initialFolder) Then
-                Dim startItem As IShellItem = Nothing
                 Dim interfaceId = ShellItemInterfaceId
-                If SHCreateItemFromParsingName(initialFolder, IntPtr.Zero, interfaceId, startItem) = S_OK Then
+                If SHCreateItemFromParsingName(initialFolder, IntPtr.Zero, interfaceId, startItem) = S_OK AndAlso startItem IsNot Nothing Then
                     dialog.SetFolder(startItem)
                 End If
             End If
 
             ' Show it, owned by our window so it stays on top.
-            Dim ownerHandle = If(owner Is Nothing, IntPtr.Zero, New WindowInteropHelper(owner).Handle)
+            Dim ownerHandle = If(owner IsNot Nothing AndAlso owner.IsVisible, New WindowInteropHelper(owner).Handle, IntPtr.Zero)
             Dim showResult = dialog.Show(ownerHandle)
             If showResult = HRESULT_CANCELLED OrElse showResult <> S_OK Then Return Nothing
 
             ' Read back the chosen folder's path.
-            Dim chosenItem As IShellItem = Nothing
             dialog.GetResult(chosenItem)
+            If chosenItem Is Nothing Then Return Nothing
             Dim chosenPath As String = Nothing
             chosenItem.GetDisplayName(SIGDN_FILESYSPATH, chosenPath)
             Return chosenPath
+        Catch ex As COMException
+            Return Nothing
         Finally
-            ' Release the COM object straight away rather than waiting for garbage collection.
-            Marshal.ReleaseComObject(dialogObject)
+            ' Release the COM objects straight away rather than waiting for garbage collection.
+            If chosenItem IsNot Nothing Then Marshal.ReleaseComObject(chosenItem)
+            If startItem IsNot Nothing Then Marshal.ReleaseComObject(startItem)
+            If dialogObject IsNot Nothing Then Marshal.ReleaseComObject(dialogObject)
         End Try
     End Function
 

@@ -2,7 +2,7 @@
 '  MainWindow.Application.vb   (part of the MainWindow class)
 '  ---------------------------------------------------------------------
 '  The Application page (gear icon at the bottom of the rail): how
-'  Prelude itself behaves. Every option is saved to app-settings.json as
+'  Prelude itself behaves. Every option is saved to app_config.json as
 '  soon as it changes and takes effect straight away.
 '
 '    Startup & closing   - Start with Windows, start minimised, load the last
@@ -79,7 +79,7 @@ Partial Class MainWindow
 
             ShowThemeChoices()
             app_show_logo_switch.IsChecked = options.ShowLogo
-            app_ui_scale_selector.SelectedValue = options.UiScalePercent.ToString()
+            app_ui_scale_selector.SelectedValue = options.UiScalePercent.ToString(Globalization.CultureInfo.InvariantCulture)
 
             app_clean_names_switch.IsChecked = options.UseCleanModelNames
             app_show_sizes_switch.IsChecked = options.ShowModelSizes
@@ -203,8 +203,9 @@ Partial Class MainWindow
         UpdateSleepPrevention()
     End Sub
 
-    ''' <summary>Saves the idle minutes when the box loses focus (blank = 0 = never).</summary>
-    Private Sub OnIdleStopLostFocus(sender As Object, e As KeyboardFocusChangedEventArgs) Handles app_idle_stop_box.LostKeyboardFocus
+    ''' <summary>Saves the idle minutes when changed via the arrows, Enter, or losing focus (blank = 0 = never).</summary>
+    Private Sub OnIdleStopCommitted(sender As Object, e As EventArgs) Handles app_idle_stop_box.ValueCommitted
+        If isLoadingApplicationOptions OrElse currentAppSettings Is Nothing Then Return
         Dim minutes = If(app_idle_stop_box.Value.HasValue, CInt(app_idle_stop_box.Value.Value), AppSettings.DefaultIdleStopMinutes)
         If minutes = currentAppSettings.IdleStopMinutes Then Return
         currentAppSettings.IdleStopMinutes = Math.Max(0, minutes)
@@ -252,7 +253,11 @@ Partial Class MainWindow
         Dim wasLoading = isLoadingApplicationOptions
         isLoadingApplicationOptions = True
         Try
-            app_theme_selector.ItemsSource = availableThemes.Select(Function(theme) theme.Name).ToList()
+            Dim newNames = availableThemes.Select(Function(theme) theme.Name).ToList()
+            Dim existingNames = TryCast(app_theme_selector.ItemsSource, List(Of String))
+            If existingNames Is Nothing OrElse Not existingNames.SequenceEqual(newNames, StringComparer.OrdinalIgnoreCase) Then
+                app_theme_selector.ItemsSource = newNames
+            End If
             app_theme_selector.SelectedItem = activeTheme.Name
         Finally
             isLoadingApplicationOptions = wasLoading
@@ -261,23 +266,87 @@ Partial Class MainWindow
 
     ''' <summary>Shows / hides the large llama logo straight away.</summary>
     Private Sub OnShowLogoClick(sender As Object, e As RoutedEventArgs) Handles app_show_logo_switch.Click
-        currentAppSettings.ShowLogo = app_show_logo_switch.IsChecked.GetValueOrDefault(True)
+        currentAppSettings.ShowLogo = app_show_logo_switch.IsChecked.GetValueOrDefault(False)
         SaveAppSettings()
         ApplyLogoVisibility(adjustWindowWidth:=True)
     End Sub
 
-    ''' <summary>Switches theme straight away.</summary>
+    ''' <summary>
+    ''' When the Theme dropdown opens, checks if app_themes.json was created or edited on disk so any
+    ''' newly added custom themes (such as "YellowTheme") appear immediately without restarting Prelude.
+    ''' </summary>
+    Private Sub OnThemeDropDownOpened(sender As Object, e As EventArgs) Handles app_theme_selector.DropDownOpened
+        If isLoadingApplicationOptions OrElse Not ThemeManager.HasCustomThemesFileChanged() Then Return
+        availableThemes = ThemeManager.LoadThemes(forceReload:=True)
+        LogThemeLoadProblemsIfChanged()
+
+        ' If the active theme came from app_themes.json (or was removed), re-apply straight away.
+        If activeTheme.IsFromCustomFile OrElse
+           String.Equals(activeTheme.Name, ThemeManager.CustomThemeName, StringComparison.OrdinalIgnoreCase) Then
+            ApplyThemeFromSettings()
+        End If
+        ShowThemeChoices()
+    End Sub
+
+    ''' <summary>
+    ''' Switches theme straight away. Selecting "Custom" when app_themes.json doesn't exist yet asks
+    ''' permission to create the commented template file first.
+    ''' </summary>
     Private Sub OnThemeChanged(sender As Object, e As SelectionChangedEventArgs) Handles app_theme_selector.SelectionChanged
         If isLoadingApplicationOptions OrElse app_theme_selector.SelectedItem Is Nothing Then Return
-        currentAppSettings.ThemeName = CStr(app_theme_selector.SelectedItem)
+        Dim selectedName = CStr(app_theme_selector.SelectedItem)
+
+        ' First-time "Custom" selection: offer to create app_themes.json in Prelude's folder.
+        If String.Equals(selectedName, ThemeManager.CustomThemeName, StringComparison.OrdinalIgnoreCase) AndAlso
+           Not ThemeManager.CustomThemesFileExists() Then
+            Dim explanation = "Prelude will create 'app_themes.json' in the application folder:" & Environment.NewLine &
+                              AppPaths.CustomThemesFile & Environment.NewLine & Environment.NewLine &
+                              "You can edit that file to customise the 'Custom' theme's colours or add extra themes of your own " &
+                              "(for example, 'YellowTheme'). Any themes you add will appear in this Theme menu automatically." & Environment.NewLine & Environment.NewLine &
+                              "Create app_themes.json now?"
+            Dim createFile = MessageDialog.ShowMessage(Me, "Create custom themes file?", explanation, "Yes", "No")
+            If Not createFile Then
+                ShowThemeChoices()
+                Return
+            End If
+
+            Try
+                ThemeManager.CreateCustomThemesTemplateFile()
+            Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException OrElse
+                                       TypeOf ex Is SecurityException
+                MessageDialog.ShowMessage(Me, "Couldn't create app_themes.json",
+                    "Prelude couldn't create " & AppPaths.CustomThemesFile & Environment.NewLine & ex.Message)
+                ShowThemeChoices()
+                Return
+            End Try
+
+            currentAppSettings.ThemeName = ThemeManager.CustomThemeName
+            SaveAppSettings()
+            ApplyThemeFromSettings(forceReload:=True)
+            ShowThemeChoices()
+            app_settings_status_text.Text = "Created app_themes.json in Prelude's folder. Edit it to customise colours or add extra themes."
+            Return
+        End If
+
+        ' Reload app_themes.json when selecting Custom (or if the file changed on disk), so edits and new themes apply immediately.
+        Dim shouldReload = String.Equals(selectedName, ThemeManager.CustomThemeName, StringComparison.OrdinalIgnoreCase) OrElse
+                           ThemeManager.HasCustomThemesFileChanged()
+        currentAppSettings.ThemeName = selectedName
         SaveAppSettings()
-        ApplyThemeFromSettings()
-        app_settings_status_text.Text = "Theme: " & activeTheme.Name & "."
+        ApplyThemeFromSettings(forceReload:=shouldReload)
+        ShowThemeChoices()
+
+        If ThemeManager.LastLoadProblems.Count > 0 AndAlso
+           (activeTheme.IsFromCustomFile OrElse String.Equals(selectedName, ThemeManager.CustomThemeName, StringComparison.OrdinalIgnoreCase)) Then
+            app_settings_status_text.Text = "Theme: " & activeTheme.Name & " (app_themes.json had a warning - see Server Log)."
+        Else
+            app_settings_status_text.Text = "Theme: " & activeTheme.Name & "."
+        End If
     End Sub
 
     Private Sub OnUiScaleChanged(sender As Object, e As SelectionChangedEventArgs) Handles app_ui_scale_selector.SelectionChanged
         If isLoadingApplicationOptions OrElse app_ui_scale_selector.SelectedValue Is Nothing Then Return
-        currentAppSettings.UiScalePercent = Integer.Parse(CStr(app_ui_scale_selector.SelectedValue))
+        currentAppSettings.UiScalePercent = Integer.Parse(CStr(app_ui_scale_selector.SelectedValue), Globalization.CultureInfo.InvariantCulture)
         SaveAppSettings()
         ChangeUiScale()
     End Sub
@@ -374,7 +443,13 @@ Partial Class MainWindow
 
         Dim imported As AppSettings
         Try
-            imported = JsonFile.Load(Of AppSettings)(openDialog.FileName)
+            Dim rawJson = File.ReadAllText(openDialog.FileName)
+            Dim validationProblem As String = Nothing
+            If Not AppSettings.IsValidSettingsJson(rawJson, validationProblem) Then
+                MessageDialog.ShowMessage(Me, "Import failed", validationProblem)
+                Return
+            End If
+            imported = JsonFile.Parse(Of AppSettings)(rawJson)
         Catch ex As Exception
             MessageDialog.ShowMessage(Me, "Import failed", "That file couldn't be read as Prelude settings." & Environment.NewLine & ex.Message)
             Return
@@ -386,12 +461,23 @@ Partial Class MainWindow
         If Not confirmed Then Return
 
         ' Keep what belongs to this PC / Windows account.
+        imported.Kind = Nothing
         imported.BraveApiKey = currentAppSettings.BraveApiKey
         imported.BroadcastPassword = currentAppSettings.BroadcastPassword
         imported.HasSavedWindowPosition = currentAppSettings.HasSavedWindowPosition
         imported.WindowLeft = currentAppSettings.WindowLeft
         imported.WindowTop = currentAppSettings.WindowTop
         imported.WindowWidth = currentAppSettings.WindowWidth
+        imported.WindowLayoutVersion = currentAppSettings.WindowLayoutVersion
+        imported.LastSectionName = currentAppSettings.LastSectionName
+        If String.IsNullOrEmpty(imported.LastModelPath) OrElse Not File.Exists(imported.LastModelPath) Then
+            imported.LastModelPath = currentAppSettings.LastModelPath
+        End If
+        If imported.RecentModelPaths Is Nothing OrElse imported.RecentModelPaths.Count = 0 Then
+            imported.RecentModelPaths = currentAppSettings.RecentModelPaths
+        Else
+            imported.RecentModelPaths = imported.RecentModelPaths.Where(Function(recentPath) Not String.IsNullOrEmpty(recentPath) AndAlso File.Exists(recentPath)).ToList()
+        End If
         If imported.IsUsingCustomLlamaFolder AndAlso Not Directory.Exists(imported.CustomLlamaFolder) Then
             imported.CustomLlamaFolder = currentAppSettings.CustomLlamaFolder
         End If

@@ -97,9 +97,10 @@ Public Class ModelProfile
                String.Equals(AutoUseForModelFile, modelFileName, StringComparison.OrdinalIgnoreCase)
     End Function
 
-    ''' <summary>True when the file has the right "kind" and holds settings (used to check imports).</summary>
+    ''' <summary>True when the file has the right "kind", a supported format version and settings (used to check imports).</summary>
     Public Function IsValidProfile() As Boolean
         Return String.Equals(Kind, FileKind, StringComparison.Ordinal) AndAlso
+               FormatVersion <= CurrentFormatVersion AndAlso
                Settings IsNot Nothing AndAlso
                Not String.IsNullOrWhiteSpace(Name)
     End Function
@@ -111,6 +112,13 @@ Public Class ModelProfile
         Return cleaned
     End Function
 
+    ''' <summary>Device names Windows never allows as a file's base name (even with ".json" added).</summary>
+    Private Shared ReadOnly ReservedWindowsFileNames As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase) From {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    }
+
     ''' <summary>
     ''' A file name for a profile name: characters Windows doesn't allow in file names become "_",
     ''' e.g. "Coding: fast/short" -> "Coding_ fast_short.json".
@@ -120,9 +128,10 @@ Public Class ModelProfile
         Const ProfileFileExtension As String = ".json"
         Dim invalidCharacters = Path.GetInvalidFileNameChars()
         Dim safeName = New String(CleanName(profileName).Select(Function(character) If(invalidCharacters.Contains(character), ReplacementCharacter, character)).ToArray())
-        ' Windows also dislikes names ending in a dot or space.
+        ' Windows also dislikes names ending in a dot or space, or reserved DOS device names.
         safeName = safeName.TrimEnd("."c, " "c)
         If safeName.Length = 0 Then safeName = "profile"
+        If ReservedWindowsFileNames.Contains(safeName) Then safeName = "_" & safeName
         Return safeName & ProfileFileExtension
     End Function
 

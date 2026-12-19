@@ -46,15 +46,17 @@ Public NotInheritable Class ChatLauncher
             If asAppWindow Then
                 Dim browserPath = FindAppModeBrowser()
                 If browserPath IsNot Nothing Then
-                    Process.Start(New ProcessStartInfo(browserPath, ServerArgumentsBuilder.QuoteArgument(AppModeSwitch & address)) With {
+                    Using startedProcess = Process.Start(New ProcessStartInfo(browserPath, ServerArgumentsBuilder.QuoteArgument(AppModeSwitch & address)) With {
                         .UseShellExecute = False
                     })
+                    End Using
                     Return String.Empty
                 End If
             End If
 
             ' Default browser.
-            Process.Start(New ProcessStartInfo(address) With {.UseShellExecute = True})
+            Using startedProcess = Process.Start(New ProcessStartInfo(address) With {.UseShellExecute = True})
+            End Using
             Return String.Empty
         Catch ex As Exception When TypeOf ex Is ComponentModel.Win32Exception OrElse TypeOf ex Is InvalidOperationException
             Return ex.Message
@@ -93,7 +95,7 @@ Public NotInheritable Class ChatLauncher
         Try
             Using appKey = hive.OpenSubKey(AppPathsKey & exeName, writable:=False)
                 Dim value = TryCast(appKey?.GetValue(String.Empty), String)
-                Return If(value Is Nothing, Nothing, value.Trim(""""c))
+                Return If(value Is Nothing, Nothing, value.Trim().Trim(""""c))
             End Using
         Catch ex As Security.SecurityException
             Return Nothing

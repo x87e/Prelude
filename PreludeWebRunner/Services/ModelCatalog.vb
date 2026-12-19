@@ -25,8 +25,8 @@ Public NotInheritable Class ModelCatalog
     Private Const VisionProjectorMarker As String = "mmproj"
     Private Const FirstSplitPartNumber As Integer = 1
 
-    ''' <summary>Matches the split-model suffix, e.g. "-00001-of-00003.gguf" (group 1 = part number).</summary>
-    Private Shared ReadOnly SplitPartSuffix As New Regex("-(\d{5})-of-\d{5}\.gguf$", RegexOptions.IgnoreCase)
+    ''' <summary>Matches the split-model suffix, e.g. "-00001-of-00003.gguf" (group 1 = part number, group 2 = "-of-NNNNN.gguf").</summary>
+    Private Shared ReadOnly SplitPartSuffix As New Regex("-(\d{5})(-of-\d{5}\.gguf)$", RegexOptions.IgnoreCase)
 
 #Region "Friendly display names"
 
@@ -98,55 +98,67 @@ Public NotInheritable Class ModelCatalog
         Dim models As New List(Of ModelEntry)()
         If String.IsNullOrWhiteSpace(rootFolder) OrElse Not Directory.Exists(rootFolder) Then Return models
 
+        Dim normalizedRoot = TrimTrailingSeparators(Path.GetFullPath(rootFolder))
+
         For Each folder In EnumerateFoldersSafely(rootFolder)
             Dim ggufFiles = GetFilesSafely(folder)
             If ggufFiles.Length = 0 Then Continue For
 
-            ' Vision projectors in this folder (if any) belong to the models next to them.
             Dim visionProjectors = ggufFiles.Where(Function(file) IsVisionProjector(file)).
                                              OrderBy(Function(file) Path.GetFileName(file), StringComparer.OrdinalIgnoreCase).
                                              ToList()
 
-            For Each modelFile In ggufFiles
-                If IsVisionProjector(modelFile) Then Continue For
-                If IsLaterSplitPart(modelFile) Then Continue For
+            Dim modelFiles = ggufFiles.Where(Function(file) Not IsVisionProjector(file) AndAlso Not IsLaterSplitPart(file)).ToList()
+            If modelFiles.Count = 0 Then Continue For
 
+            Dim isSubFolder = Not String.Equals(TrimTrailingSeparators(Path.GetFullPath(folder)), normalizedRoot, StringComparison.OrdinalIgnoreCase)
+            Dim folderModels As New List(Of ModelEntry)(modelFiles.Count)
+
+            For Each modelFile In modelFiles
                 Dim baseName = GetBaseName(modelFile)
                 Dim friendlyName = MakeFriendlyName(baseName)
-                models.Add(New ModelEntry With {
+                folderModels.Add(New ModelEntry With {
                     .FileBaseName = baseName,
                     .FriendlyName = friendlyName,
                     .DisplayName = friendlyName,
                     .FullPath = modelFile,
-                    .SizeBytes = GetTotalModelSize(modelFile),
-                    .VisionProjectorPaths = visionProjectors
+                    .SizeBytes = GetTotalModelSize(modelFile)
                 })
             Next
+
+            ' Match vision projectors to the specific model(s) they belong to, so a single mmproj file in
+            ' a shared "models" folder isn't wrongly attached to unrelated text-only models next to it.
+            AssignVisionProjectors(folderModels, visionProjectors, isSubFolder)
+            models.AddRange(folderModels)
         Next
 
         Return models.OrderBy(Function(model) model.DisplayName, StringComparer.OrdinalIgnoreCase).ToList()
     End Function
 
-    ''' <summary>Readable size, e.g. "4.7 GB".</summary>
+    ''' <summary>Readable size, e.g. "4.7 GB" or "640 MB" (or KB for small downloads).</summary>
     Public Shared Function FormatSize(sizeBytes As Long) As String
         Const BytesPerGigabyte As Double = 1024.0 * 1024.0 * 1024.0
         Const BytesPerMegabyte As Double = 1024.0 * 1024.0
-        If sizeBytes >= BytesPerGigabyte Then Return (sizeBytes / BytesPerGigabyte).ToString("0.0") & " GB"
-        Return (sizeBytes / BytesPerMegabyte).ToString("0") & " MB"
+        Const BytesPerKilobyte As Double = 1024.0
+        If sizeBytes >= BytesPerGigabyte Then Return (sizeBytes / BytesPerGigabyte).ToString("0.0", Globalization.CultureInfo.InvariantCulture) & " GB"
+        If sizeBytes >= BytesPerMegabyte Then Return (sizeBytes / BytesPerMegabyte).ToString("0", Globalization.CultureInfo.InvariantCulture) & " MB"
+        Return Math.Max(0.0, sizeBytes / BytesPerKilobyte).ToString("0", Globalization.CultureInfo.InvariantCulture) & " KB"
     End Function
 
 #Region "Vision projectors (mmproj)"
 
     ''' <summary>Characters that split a file name into words when matching vision files to models.</summary>
     Private Shared ReadOnly FileNameWordSeparators As Char() = {"-"c, "_"c, "."c, " "c}
-    ''' <summary>Words every vision file has, so they say nothing about which model it belongs to.</summary>
-    Private Shared ReadOnly IgnoredMatchWords As String() = {VisionProjectorMarker, "gguf"}
+    ''' <summary>Generic words that say nothing about which model family a vision file belongs to.</summary>
+    Private Shared ReadOnly IgnoredMatchWords As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase) From {
+        VisionProjectorMarker, "gguf", "model", "ggml", "instruct", "chat", "it", "base", "hf", "ud", "vision", "projector"
+    }
 
     ''' <summary>
     ''' The vision file to load for a model (full path), or "" if it has none:
-    '''   1. the file the user chose on the Hardware page, if it is next to this model;
-    '''   2. otherwise the only vision file in the folder;
-    '''   3. otherwise (several) the one whose name shares the most words with the model's name,
+    '''   1. the file the user chose on the Hardware page, if it belongs to this model;
+    '''   2. otherwise the only matching vision file for this model;
+    '''   3. otherwise (several) the one whose name shares the most identifying words with the model's name,
     '''      e.g. "mmproj-Qwen3.5-9B-F16" for "Qwen3.5-9B-Instruct-Q4_K_M". Ties go to the first by name.
     ''' </summary>
     Public Shared Function ChooseVisionProjector(model As ModelEntry, chosenFileName As String) As String
@@ -160,54 +172,145 @@ Public NotInheritable Class ModelCatalog
         If model.VisionProjectorPaths.Count = 1 Then Return model.VisionProjectorPaths(0)
 
         ' OrderByDescending keeps the original (alphabetical) order for equal scores.
-        Dim modelWords = GetNameWords(model.FileBaseName)
+        Dim modelWords = GetIdentifyingWords(model.FileBaseName)
         Return model.VisionProjectorPaths.
-            OrderByDescending(Function(projectorPath) CountSharedWords(GetNameWords(Path.GetFileNameWithoutExtension(projectorPath)), modelWords)).
+            OrderByDescending(Function(projectorPath) ScoreProjectorMatch(modelWords, GetIdentifyingWords(Path.GetFileNameWithoutExtension(projectorPath)))).
             First()
     End Function
 
-    ''' <summary>How many words two names have in common.</summary>
-    Private Shared Function CountSharedWords(firstWords As HashSet(Of String), secondWords As HashSet(Of String)) As Integer
-        Return firstWords.Where(Function(word) secondWords.Contains(word)).Count()
+    ''' <summary>
+    ''' Attaches each vision file in a folder only to the model(s) it matches:
+    '''   * A generic projector (e.g. "mmproj-f16.gguf", with no model name in it) belongs to the models
+    '''     in its dedicated sub-folder, or to the sole model when the folder only holds one model.
+    '''   * A named projector (e.g. "mmproj-Gemma-3-12B-F16.gguf") only attaches to models that share its
+    '''     family name (without conflicting size tags) and achieve the best match score in that folder.
+    ''' </summary>
+    Private Shared Sub AssignVisionProjectors(folderModels As List(Of ModelEntry),
+                                              visionProjectors As List(Of String),
+                                              isSubFolder As Boolean)
+        If visionProjectors.Count = 0 OrElse folderModels.Count = 0 Then Return
+
+        Dim modelWordSets = folderModels.Select(Function(model) GetIdentifyingWords(model.FileBaseName)).ToList()
+
+        For Each projectorPath In visionProjectors
+            Dim projectorWords = GetIdentifyingWords(Path.GetFileNameWithoutExtension(projectorPath))
+
+            If projectorWords.Count = 0 Then
+                If isSubFolder OrElse folderModels.Count = 1 Then
+                    For Each model In folderModels
+                        model.VisionProjectorPaths.Add(projectorPath)
+                    Next
+                End If
+                Continue For
+            End If
+
+            Dim scores = modelWordSets.Select(Function(words) ScoreProjectorMatch(words, projectorWords)).ToArray()
+            Dim bestScore = scores.Max()
+            If bestScore <= 0 Then Continue For
+
+            For index = 0 To folderModels.Count - 1
+                If scores(index) = bestScore Then
+                    folderModels(index).VisionProjectorPaths.Add(projectorPath)
+                End If
+            Next
+        Next
+    End Sub
+
+    ''' <summary>
+    ''' How strongly a model's identifying words match a projector's (0 = incompatible / unrelated).
+    ''' Requires at least one shared family word (not just a version digit or parameter size), and rejects
+    ''' conflicting parameter sizes (so a 12B projector never attaches to a 4B model).
+    ''' </summary>
+    Private Shared Function ScoreProjectorMatch(modelWords As HashSet(Of String), projectorWords As HashSet(Of String)) As Integer
+        If modelWords.Count = 0 OrElse projectorWords.Count = 0 Then Return 0
+
+        Dim sharedWords = projectorWords.Where(Function(word) modelWords.Contains(word)).ToList()
+        Dim hasSharedFamilyWord = sharedWords.Any(Function(word) IsFamilyIdentifierWord(word))
+        If Not hasSharedFamilyWord Then Return 0
+
+        Dim projectorSizes = projectorWords.Where(Function(word) SizeWord.IsMatch(word)).ToList()
+        Dim modelSizes = modelWords.Where(Function(word) SizeWord.IsMatch(word)).ToList()
+        If projectorSizes.Count > 0 AndAlso modelSizes.Count > 0 AndAlso
+           Not projectorSizes.Any(Function(size) modelSizes.Contains(size)) Then
+            Return 0
+        End If
+
+        Return sharedWords.Count
     End Function
 
-    ''' <summary>The words of a file name in lower case, e.g. "mmproj-Qwen3.5-9B-F16" -> qwen3, 5, 9b, f16.</summary>
-    Private Shared Function GetNameWords(fileName As String) As HashSet(Of String)
-        Dim words = If(fileName, String.Empty).ToLowerInvariant().Split(FileNameWordSeparators, StringSplitOptions.RemoveEmptyEntries)
-        Return New HashSet(Of String)(words.Where(Function(word) Not IgnoredMatchWords.Contains(word)))
+    ''' <summary>True for a model-family word (contains a letter and isn't just a parameter count such as "8b").</summary>
+    Private Shared Function IsFamilyIdentifierWord(word As String) As Boolean
+        Return word.Length >= 2 AndAlso
+               word.Any(Function(character) Char.IsLetter(character)) AndAlso
+               Not SizeWord.IsMatch(word)
+    End Function
+
+    ''' <summary>
+    ''' Model-identifying words from a file name in lower case, stripping quantisation tags (Q4_K_M, F16...)
+    ''' and generic markers (mmproj, instruct, it...) first so "F16" alone never links two unrelated models.
+    ''' </summary>
+    Private Shared Function GetIdentifyingWords(fileName As String) As HashSet(Of String)
+        Dim result As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+        If String.IsNullOrWhiteSpace(fileName) Then Return result
+
+        ' Strip quantisation segments (such as "Q4_K_M" or "IQ4_XS") before splitting on underscores.
+        Dim hyphenParts = fileName.ToLowerInvariant().Split({"-"c, " "c}, StringSplitOptions.RemoveEmptyEntries)
+        For Each part In hyphenParts
+            If QuantisationWord.IsMatch(part) OrElse IgnoredMatchWords.Contains(part) Then Continue For
+            For Each subWord In part.Split({"_"c, "."c}, StringSplitOptions.RemoveEmptyEntries)
+                If QuantisationWord.IsMatch(subWord) OrElse IgnoredMatchWords.Contains(subWord) Then Continue For
+                result.Add(subWord)
+            Next
+        Next
+        Return result
     End Function
 
 #End Region
 
 #Region "Helpers"
 
+    Private Const MaxFolderScanDepth As Integer = 32
+
     Private Shared Function IsVisionProjector(filePath As String) As Boolean
         Return Path.GetFileName(filePath).IndexOf(VisionProjectorMarker, StringComparison.OrdinalIgnoreCase) >= 0
     End Function
 
-    ''' <summary>True for part 2 onwards of a split model.</summary>
     ''' <summary>
-    ''' Size of the whole model in bytes. For a split model ("...-00001-of-00003.gguf") the parts are
-    ''' added together, so sizes, sorting and the loading percentage reflect the full model.
+    ''' Size of the whole model in bytes. For a split model ("...-00001-of-00003.gguf") the parts from
+    ''' the same split set are added together, so sizes, sorting and the loading percentage reflect the full model.
     ''' </summary>
     Private Shared Function GetTotalModelSize(firstPartPath As String) As Long
         Dim fileName = Path.GetFileName(firstPartPath)
         Dim match = SplitPartSuffix.Match(fileName)
-        If Not match.Success Then Return New FileInfo(firstPartPath).Length
+        If Not match.Success Then Return GetFileSizeSafely(firstPartPath)
 
-        ' Every part shares the name before the "-NNNNN-of-NNNNN.gguf" suffix.
+        ' Every part shares the name before "-NNNNN-of-NNNNN.gguf" AND the "-of-NNNNN.gguf" total count.
         Dim sharedPrefix = fileName.Substring(0, match.Index)
+        Dim totalPartsSuffix = match.Groups(2).Value
         Dim folder = Path.GetDirectoryName(firstPartPath)
         Return GetFilesSafely(folder).
-            Where(Function(partPath) Path.GetFileName(partPath).StartsWith(sharedPrefix, StringComparison.OrdinalIgnoreCase) AndAlso
-                                     SplitPartSuffix.IsMatch(Path.GetFileName(partPath)) AndAlso
-                                     Path.GetFileName(partPath).Length = fileName.Length).
-            Sum(Function(partPath) New FileInfo(partPath).Length)
+            Where(Function(partPath)
+                      Dim partName = Path.GetFileName(partPath)
+                      Return partName.Length = fileName.Length AndAlso
+                             partName.StartsWith(sharedPrefix, StringComparison.OrdinalIgnoreCase) AndAlso
+                             partName.EndsWith(totalPartsSuffix, StringComparison.OrdinalIgnoreCase) AndAlso
+                             SplitPartSuffix.IsMatch(partName)
+                  End Function).
+            Sum(Function(partPath) GetFileSizeSafely(partPath))
     End Function
 
+    Private Shared Function GetFileSizeSafely(filePath As String) As Long
+        Try
+            Return New FileInfo(filePath).Length
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+            Return 0L
+        End Try
+    End Function
+
+    ''' <summary>True for part 2 onwards of a split model.</summary>
     Private Shared Function IsLaterSplitPart(filePath As String) As Boolean
         Dim match = SplitPartSuffix.Match(Path.GetFileName(filePath))
-        Return match.Success AndAlso Integer.Parse(match.Groups(1).Value) <> FirstSplitPartNumber
+        Return match.Success AndAlso Integer.Parse(match.Groups(1).Value, Globalization.CultureInfo.InvariantCulture) <> FirstSplitPartNumber
     End Function
 
     ''' <summary>
@@ -220,18 +323,36 @@ Public NotInheritable Class ModelCatalog
         Return Path.GetFileNameWithoutExtension(withoutSplitSuffix)
     End Function
 
-    ''' <summary>The root folder and every sub-folder below it, skipping any that can't be opened.</summary>
+    ''' <summary>
+    ''' The root folder and every sub-folder below it, skipping any that can't be opened and guarding
+    ''' against circular NTFS junctions / symbolic links so scanning can never loop forever.
+    ''' </summary>
     Private Shared Function EnumerateFoldersSafely(rootFolder As String) As List(Of String)
         Dim found As New List(Of String)()
-        Dim pending As New Stack(Of String)()
-        pending.Push(rootFolder)
+        Dim visitedTargets As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+        Dim pending As New Stack(Of KeyValuePair(Of String, Integer))()
+        pending.Push(New KeyValuePair(Of String, Integer)(rootFolder, 0))
 
         While pending.Count > 0
-            Dim current = pending.Pop()
+            Dim entry = pending.Pop()
+            Dim current = entry.Key
+            Dim depth = entry.Value
+
+            Dim resolvedTarget = TryResolveFolderTarget(current)
+            If resolvedTarget Is Nothing Then
+                ' If the target couldn't be resolved and this child is a symlink/junction, skip it to stay safe.
+                If depth > 0 AndAlso IsReparsePointSafely(current) Then Continue While
+                resolvedTarget = TrimTrailingSeparators(Path.GetFullPath(current))
+            End If
+
+            If Not visitedTargets.Add(resolvedTarget) Then Continue While
             found.Add(current)
+
+            If depth >= MaxFolderScanDepth Then Continue While
+
             Try
                 For Each subFolder In Directory.GetDirectories(current)
-                    pending.Push(subFolder)
+                    pending.Push(New KeyValuePair(Of String, Integer)(subFolder, depth + 1))
                 Next
             Catch ex As Exception When TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is IOException
                 ' No access to this folder - just skip it.
@@ -239,6 +360,37 @@ Public NotInheritable Class ModelCatalog
         End While
 
         Return found
+    End Function
+
+    ''' <summary>Resolves a directory (following junctions / symlinks) to its true target path, or Nothing if unavailable.</summary>
+    Private Shared Function TryResolveFolderTarget(folder As String) As String
+        Dim handle = NativeMethods.CreateFile(folder, 0, NativeMethods.FILE_SHARE_ALL, IntPtr.Zero,
+                                              NativeMethods.OPEN_EXISTING, NativeMethods.FILE_FLAG_BACKUP_SEMANTICS, IntPtr.Zero)
+        If handle = IntPtr.Zero OrElse handle = NativeMethods.INVALID_HANDLE_VALUE Then Return Nothing
+        Try
+            Dim buffer As New Text.StringBuilder(512)
+            Dim length = NativeMethods.GetFinalPathNameByHandle(handle, buffer, buffer.Capacity, 0)
+            If length >= buffer.Capacity Then
+                buffer.Capacity = length + 1
+                length = NativeMethods.GetFinalPathNameByHandle(handle, buffer, buffer.Capacity, 0)
+            End If
+            If length <= 0 Then Return Nothing
+            Return TrimTrailingSeparators(buffer.ToString(0, length))
+        Finally
+            NativeMethods.CloseHandle(handle)
+        End Try
+    End Function
+
+    Private Shared Function IsReparsePointSafely(folder As String) As Boolean
+        Try
+            Return (File.GetAttributes(folder) And FileAttributes.ReparsePoint) <> 0
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+            Return True
+        End Try
+    End Function
+
+    Private Shared Function TrimTrailingSeparators(folderPath As String) As String
+        Return folderPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
     End Function
 
     ''' <summary>The .gguf files directly inside one folder (empty if it can't be read).</summary>

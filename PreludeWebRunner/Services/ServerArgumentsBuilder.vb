@@ -46,7 +46,13 @@ Public Class ServerCapabilities
 
     ''' <summary>Runs "llama-server --help" (or reuses an earlier result). Call from a background task.</summary>
     Public Shared Function Detect(serverExePath As String) As ServerCapabilities
-        Dim cacheKey = serverExePath & "|" & File.GetLastWriteTimeUtc(serverExePath).Ticks.ToString(CultureInfo.InvariantCulture)
+        Dim lastWriteTicks As Long = 0
+        Try
+            lastWriteTicks = File.GetLastWriteTimeUtc(serverExePath).Ticks
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+        End Try
+
+        Dim cacheKey = serverExePath & "|" & lastWriteTicks.ToString(CultureInfo.InvariantCulture)
         SyncLock detectedByExe
             Dim cached As ServerCapabilities = Nothing
             If detectedByExe.TryGetValue(cacheKey, cached) Then Return cached
@@ -61,9 +67,12 @@ Public Class ServerCapabilities
         End Try
 
         Dim result As New ServerCapabilities(helpText)
-        SyncLock detectedByExe
-            detectedByExe(cacheKey) = result
-        End SyncLock
+        ' Only cache successful detections so a transient lock / timeout doesn't disable checking for the rest of the session.
+        If result.WasDetected Then
+            SyncLock detectedByExe
+                detectedByExe(cacheKey) = result
+            End SyncLock
+        End If
         Return result
     End Function
 
@@ -97,6 +106,23 @@ Public Class ServerLaunchPlan
     Public ReadOnly Property CommandLine As String
         Get
             Return String.Join(" ", Arguments.Select(Function(argument) ServerArgumentsBuilder.QuoteArgument(argument)))
+        End Get
+    End Property
+    ''' <summary>Command line safe to print in the Server Log (any plain-text --api-key value is masked).</summary>
+    Public ReadOnly Property MaskedCommandLine As String
+        Get
+            Dim displayArguments As New List(Of String)(Arguments.Count)
+            Dim maskNext = False
+            For Each argument In Arguments
+                If maskNext Then
+                    displayArguments.Add("********")
+                    maskNext = False
+                Else
+                    displayArguments.Add(ServerArgumentsBuilder.QuoteArgument(argument))
+                    If String.Equals(argument, "--api-key", StringComparison.OrdinalIgnoreCase) Then maskNext = True
+                End If
+            Next
+            Return String.Join(" ", displayArguments)
         End Get
     End Property
 End Class
@@ -264,7 +290,8 @@ Public NotInheritable Class ServerArgumentsBuilder
     ''' backslashes that come right before a quote. e.g. {"a":1} becomes "{\"a\":1}".
     ''' </summary>
     Public Shared Function QuoteArgument(argument As String) As String
-        If argument.Length > 0 AndAlso argument.IndexOfAny({" "c, ControlChars.Tab, """"c}) < 0 Then Return argument
+        If String.IsNullOrEmpty(argument) Then Return """"""
+        If argument.IndexOfAny({" "c, ControlChars.Tab, """"c}) < 0 Then Return argument
 
         Dim quoted As New StringBuilder("""")
         Dim pendingBackslashes = 0

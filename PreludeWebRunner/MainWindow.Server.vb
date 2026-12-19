@@ -40,8 +40,11 @@ Partial Class MainWindow
     ''' <summary>The running llama-server (Nothing when stopped).</summary>
     Private serverProcess As LlamaServerProcess
 
-    ''' <summary>Cancels the "wait until loaded" loop when Stop is pressed.</summary>
+    ''' <summary>Cancels the "wait until loaded" loop (and pre-start checks) when Stop is pressed.</summary>
     Private serverStartCancellation As CancellationTokenSource
+
+    ''' <summary>Incremented on every start or stop so an interrupted start-up attempt never carries on after Stop.</summary>
+    Private serverLaunchId As Integer
 
     ''' <summary>True when we stopped the server ourselves (so its exit isn't reported as a failure).</summary>
     Private isStoppingServerOnPurpose As Boolean
@@ -49,13 +52,16 @@ Partial Class MainWindow
     ''' <summary>Address of the running server's chat page.</summary>
     Private runningServerUrl As String = String.Empty
 
+    ''' <summary>Broadcast password the running server was started with (used when polling /slots).</summary>
+    Private runningServerApiKey As String = String.Empty
+
     ''' <summary>Run-button text for each state.</summary>
     Private Const RunCaption As String = "Run"
     Private Const LoadingCaption As String = "Loading..."
     Private Const StopCaption As String = "Stop"
 
     ''' <summary>Hosts meaning "listen on every network card" - the browser must use 127.0.0.1 instead.</summary>
-    Private Shared ReadOnly ListenOnAllAddresses As String() = {"0.0.0.0", "::", ""}
+    Private Shared ReadOnly ListenOnAllAddresses As String() = {"0.0.0.0", "::", "::0", "0:0:0:0:0:0:0:0", ""}
     Private Const LocalBrowseHost As String = "127.0.0.1"
     Private Const HealthPath As String = "/health"
 
@@ -65,8 +71,8 @@ Partial Class MainWindow
     ''' <summary>How often "unload when idle" checks whether the model is still being used.</summary>
     Private Shared ReadOnly IdleCheckInterval As TimeSpan = TimeSpan.FromSeconds(30)
 
-    ''' <summary>Last time llama-server printed anything (a request, a reply finishing...). Used for "unload when idle".</summary>
-    Private lastServerActivityUtc As DateTime = DateTime.UtcNow
+    ''' <summary>Last time llama-server printed anything (UTC ticks, accessed atomically across threads). Used for "unload when idle".</summary>
+    Private lastServerActivityTicks As Long = DateTime.UtcNow.Ticks
 
     ''' <summary>Runs the idle check while a model is loaded (Nothing when not needed).</summary>
     Private idleCheckTimer As DispatcherTimer
@@ -76,6 +82,9 @@ Partial Class MainWindow
 
     ''' <summary>Copy of the Server Log on disk (only while "Save the server log to a file" is on).</summary>
     Private serverLogFile As ServerLogFile
+
+    ''' <summary>Approximate character count in server_log_text (avoids copying the whole log string on every line).</summary>
+    Private serverLogCharCount As Integer
 
     ' ----- Loading percentage (title bar, taskbar button and tray tooltip) -----
     ' llama-server doesn't report how far through loading it is, so Prelude estimates it: while loading,
@@ -123,6 +132,7 @@ Partial Class MainWindow
 
     ''' <summary>Checks everything is ready, builds the command line, starts llama-server and waits for it to load.</summary>
     Private Async Function StartServerAsync() As Task
+        If IsServerActive Then Return
         CommitPendingSettingEdits()
 
         Dim model = TryCast(model_selector.SelectedItem, ModelEntry)
@@ -147,28 +157,58 @@ Partial Class MainWindow
             Return
         End If
 
+        Dim launchHost = If(currentAppSettings.GetEffectiveServerHost(), String.Empty).Trim()
+        Dim launchPort = currentAppSettings.ServerPort
+        Dim targetServerUrl = TryBuildServerUrl(launchHost, launchPort)
+        If targetServerUrl Is Nothing Then
+            MessageDialog.ShowMessage(Me, "Invalid server address",
+                "'" & launchHost & "' with port " & launchPort & " isn't a valid server address. Check Address and Port under llama.cpp & Folders.")
+            ShowAdvancedSection(nav_engine)
+            Return
+        End If
+
+        Dim launchWebAccess = currentAppSettings.WebAccessEnabled
+        Dim launchApiKey = currentAppSettings.GetEffectiveBroadcastPassword()
+
         ' Used for the loading percentage (see UpdateLoadProgress).
         loadingModelSizeBytes = model.SizeBytes
         loadingModelName = model.DisplayName
+
+        serverLaunchId += 1
+        Dim thisLaunchId = serverLaunchId
+        ResetStartCancellation()
+        Dim launchCancellation As New CancellationTokenSource()
+        serverStartCancellation = launchCancellation
 
         SetServerState(ServerState.Loading)
 
         ' Work out which options this llama.cpp version understands, then build the command line.
         Dim plan As ServerLaunchPlan
         Try
-            Dim capabilities = Await Task.Run(Function() ServerCapabilities.Detect(serverExePath))
-            plan = ServerArgumentsBuilder.Build(currentLaunchSettings, model, currentAppSettings.GetEffectiveServerHost(),
-                                                currentAppSettings.ServerPort, capabilities, AppPaths.WebUiConfigFile,
-                                                currentAppSettings.WebAccessEnabled, currentAppSettings.GetEffectiveBroadcastPassword())
+            Dim capabilities = Await Task.Run(Function() ServerCapabilities.Detect(serverExePath), launchCancellation.Token)
+            If thisLaunchId <> serverLaunchId OrElse launchCancellation.IsCancellationRequested OrElse currentServerState <> ServerState.Loading Then
+                Return
+            End If
+            plan = ServerArgumentsBuilder.Build(currentLaunchSettings, model, launchHost,
+                                                launchPort, capabilities, AppPaths.WebUiConfigFile,
+                                                launchWebAccess, launchApiKey)
+        Catch ex As OperationCanceledException
+            Return
         Catch ex As Exception
-            SetServerState(ServerState.Stopped)
-            MessageDialog.ShowMessage(Me, "Couldn't prepare the model", ex.Message)
+            If thisLaunchId = serverLaunchId Then
+                ResetStartCancellation()
+                SetServerState(ServerState.Stopped)
+                DeleteApiKeyFile()
+                MessageDialog.ShowMessage(Me, "Couldn't prepare the model", ex.Message)
+            End If
             Return
         End Try
 
         ' Safety: a password was asked for but this llama.cpp can't enforce one - don't start it open to the network.
         If plan.PasswordUnsupported Then
+            ResetStartCancellation()
             SetServerState(ServerState.Stopped)
+            DeleteApiKeyFile()
             MessageDialog.ShowMessage(Me, "Password not supported",
                 "This llama.cpp version has no API-key option, so it can't require a password. The model was not started. " &
                 "Update llama.cpp (llama.cpp & Folders > Check for updates), or share without a password.")
@@ -179,45 +219,60 @@ Partial Class MainWindow
         SaveAppSettings()
 
         AppendServerLog(String.Empty)
-        AppendServerLog("> " & ServerArgumentsBuilder.QuoteArgument(serverExePath) & " " & plan.CommandLine)
+        AppendServerLog("> " & ServerArgumentsBuilder.QuoteArgument(serverExePath) & " " & plan.MaskedCommandLine)
         For Each skipped In plan.SkippedSettings
             AppendServerLog("[Prelude] Not supported by this llama.cpp version, so left out: " & skipped)
         Next
         ReportWebAccessStatus(plan)
+        ' Stop might have been triggered (e.g. from the tray) while a warning dialog was open.
+        If thisLaunchId <> serverLaunchId OrElse launchCancellation.IsCancellationRequested OrElse currentServerState <> ServerState.Loading Then
+            DeleteApiKeyFile()
+            Return
+        End If
         ReportBroadcastStatus()
 
         ' Start the process.
-        serverProcess = New LlamaServerProcess()
-        AddHandler serverProcess.OutputReceived, AddressOf OnServerOutputReceived
-        AddHandler serverProcess.Exited, AddressOf OnServerExited
+        Dim launchedProcess As New LlamaServerProcess()
+        serverProcess = launchedProcess
+        AddHandler launchedProcess.OutputReceived, AddressOf OnServerOutputReceived
+        AddHandler launchedProcess.Exited, AddressOf OnServerExited
         isStoppingServerOnPurpose = False
         Try
-            serverProcess.Start(serverExePath, plan)
+            launchedProcess.Start(serverExePath, plan)
         Catch ex As Exception
             AppendServerLog("[Prelude] Could not start llama-server: " & ex.Message)
             ReleaseServerProcess()
+            ResetStartCancellation()
             SetServerState(ServerState.Stopped)
             DeleteApiKeyFile()
             MessageDialog.ShowMessage(Me, "Couldn't start llama-server", ex.Message)
             Return
         End Try
 
-        If Not serverProcess.IsGuardedByJob Then
+        If Not launchedProcess.IsGuardedByJob Then
             AppendServerLog("[Prelude] Note: Windows didn't allow tying llama-server to Prelude. It is still stopped when Prelude exits normally, but might keep running if Prelude crashes.")
         End If
         ApplyServerPriority()
 
         ' Wait for "loaded" (or for the process to end, or for Stop).
-        runningServerUrl = BuildServerUrl()
-        serverStartCancellation = New CancellationTokenSource()
+        runningServerUrl = targetServerUrl
+        runningServerApiKey = launchApiKey
         Dim isReady As Boolean
         Try
-            isReady = Await serverProcess.WaitUntilReadyAsync(runningServerUrl & HealthPath, serverStartCancellation.Token)
+            isReady = Await launchedProcess.WaitUntilReadyAsync(runningServerUrl & HealthPath, launchCancellation.Token)
         Catch ex As OperationCanceledException
             isReady = False
+        Catch ex As Exception
+            AppendServerLog("[Prelude] Error while waiting for llama-server: " & ex.Message)
+            If thisLaunchId = serverLaunchId Then StopServer()
+            Return
+        Finally
+            If Object.ReferenceEquals(serverStartCancellation, launchCancellation) Then
+                ResetStartCancellation()
+            End If
         End Try
 
-        If isReady AndAlso currentServerState = ServerState.Loading Then
+        If isReady AndAlso thisLaunchId = serverLaunchId AndAlso currentServerState = ServerState.Loading Then
             ' llama-server has read the password file by now - remove it so it doesn't sit on disk.
             DeleteApiKeyFile()
             SetServerState(ServerState.Running)
@@ -239,21 +294,23 @@ Partial Class MainWindow
     End Sub
 
     ''' <summary>
-    ''' Ends any llama-server.exe from Prelude's llama folder that is already running when Prelude starts
-    ''' (left behind by an older Prelude version that crashed). It would otherwise hold the port and memory.
+    ''' Ends any llama-server.exe from this Prelude folder's own "llama" subfolder that is already running
+    ''' when Prelude starts (left behind by an older Prelude version that crashed). Shared custom llama.cpp
+    ''' folders are left alone so a second copy of Prelude running elsewhere isn't interrupted.
     ''' </summary>
     Private Sub StopLeftoverServers()
-        Dim ourServerPaths = {currentAppSettings.GetLlamaServerPath(),
-                              Path.Combine(AppPaths.DefaultLlamaFolder, AppPaths.LlamaServerExeName)}
+        Dim defaultServerPath = Path.Combine(AppPaths.DefaultLlamaFolder, AppPaths.LlamaServerExeName)
         Dim processName = Path.GetFileNameWithoutExtension(AppPaths.LlamaServerExeName)
 
         For Each runningProcess In Process.GetProcessesByName(processName)
             Using runningProcess
                 Try
                     Dim runningPath = runningProcess.MainModule.FileName
-                    If ourServerPaths.Any(Function(ourPath) String.Equals(ourPath, runningPath, StringComparison.OrdinalIgnoreCase)) Then
+                    If String.Equals(defaultServerPath, runningPath, StringComparison.OrdinalIgnoreCase) Then
+                        Dim stoppedId = runningProcess.Id
                         runningProcess.Kill()
-                        AppendServerLog("[Prelude] Stopped a llama-server left running by an earlier session (process " & runningProcess.Id & ").")
+                        runningProcess.WaitForExit(1500)
+                        AppendServerLog("[Prelude] Stopped a llama-server left running by an earlier session (process " & stoppedId & ").")
                     End If
                 Catch ex As Exception When TypeOf ex Is ComponentModel.Win32Exception OrElse TypeOf ex Is InvalidOperationException
                     ' Not ours to inspect (e.g. run as administrator) or already gone - leave it alone.
@@ -294,11 +351,25 @@ Partial Class MainWindow
     ''' <summary>Stops llama-server (on purpose) and resets the buttons.</summary>
     Private Sub StopServer()
         isStoppingServerOnPurpose = True
-        If serverStartCancellation IsNot Nothing Then serverStartCancellation.Cancel()
+        serverLaunchId += 1
+        ResetStartCancellation()
         ReleaseServerProcess()
         DeleteApiKeyFile()
+        runningServerApiKey = String.Empty
         SetServerState(ServerState.Stopped)
         AppendServerLog("[Prelude] Server stopped.")
+    End Sub
+
+    ''' <summary>Cancels and disposes the start-up cancellation token source, if one exists.</summary>
+    Private Sub ResetStartCancellation()
+        If serverStartCancellation Is Nothing Then Return
+        Dim cts = serverStartCancellation
+        serverStartCancellation = Nothing
+        Try
+            cts.Cancel()
+        Catch ex As ObjectDisposedException
+        End Try
+        cts.Dispose()
     End Sub
 
     ''' <summary>Stops and disposes the process object.</summary>
@@ -319,9 +390,11 @@ Partial Class MainWindow
         If isStoppingServerOnPurpose OrElse Not IsServerActive Then Return
 
         Dim wasLoading = (currentServerState = ServerState.Loading)
-        If serverStartCancellation IsNot Nothing Then serverStartCancellation.Cancel()
+        serverLaunchId += 1
+        ResetStartCancellation()
         ReleaseServerProcess()
         DeleteApiKeyFile()
+        runningServerApiKey = String.Empty
         SetServerState(ServerState.Stopped)
         AppendServerLog("[Prelude] llama-server exited (code " & exitCode & ").")
 
@@ -471,7 +544,7 @@ Partial Class MainWindow
 
         If idleCheckTimer Is Nothing Then
             ' Count idle time from now (not from before the option was switched on).
-            lastServerActivityUtc = DateTime.UtcNow
+            Interlocked.Exchange(lastServerActivityTicks, DateTime.UtcNow.Ticks)
             idleCheckTimer = New DispatcherTimer With {.Interval = IdleCheckInterval}
             AddHandler idleCheckTimer.Tick, AddressOf OnIdleCheckTick
             idleCheckTimer.Start()
@@ -484,14 +557,17 @@ Partial Class MainWindow
     ''' </summary>
     Private Async Sub OnIdleCheckTick(sender As Object, e As EventArgs)
         If isIdleCheckRunning OrElse currentServerState <> ServerState.Running Then Return
-        Dim idleLimit = TimeSpan.FromMinutes(currentAppSettings.IdleStopMinutes)
-        If DateTime.UtcNow - lastServerActivityUtc < idleLimit Then Return
+        Dim cappedMinutes = Math.Min(Math.Max(0, currentAppSettings.IdleStopMinutes), AppSettings.MaximumIdleStopMinutes)
+        If cappedMinutes <= 0 Then Return
+        Dim idleLimit = TimeSpan.FromMinutes(cappedMinutes)
+        Dim lastActivityUtc As New DateTime(Interlocked.Read(lastServerActivityTicks), DateTimeKind.Utc)
+        If DateTime.UtcNow - lastActivityUtc < idleLimit Then Return
 
         isIdleCheckRunning = True
         Try
-            Dim isGenerating = Await LlamaServerProcess.IsGeneratingAsync(runningServerUrl, currentAppSettings.GetEffectiveBroadcastPassword())
+            Dim isGenerating = Await LlamaServerProcess.IsGeneratingAsync(runningServerUrl, runningServerApiKey)
             If isGenerating Then
-                lastServerActivityUtc = DateTime.UtcNow
+                Interlocked.Exchange(lastServerActivityTicks, DateTime.UtcNow.Ticks)
                 Return
             End If
         Finally
@@ -505,12 +581,20 @@ Partial Class MainWindow
         ShowNotification("Model unloaded", "It hadn't been used for " & currentAppSettings.IdleStopMinutes & " minutes. Press Run to load it again.")
     End Sub
 
-    ''' <summary>http://host:port for the browser (a "listen everywhere" host becomes 127.0.0.1; IPv6 gets [brackets]).</summary>
-    Private Function BuildServerUrl() As String
-        Dim host = If(currentAppSettings.GetEffectiveServerHost(), String.Empty).Trim()
+    ''' <summary>
+    ''' http://host:port for the browser (a "listen everywhere" host becomes 127.0.0.1; IPv6 gets [brackets]).
+    ''' Returns Nothing if the host and port don't form a valid HTTP URL.
+    ''' </summary>
+    Private Shared Function TryBuildServerUrl(effectiveHost As String, port As Integer) As String
+        If port < 1 OrElse port > 65535 Then Return Nothing
+        Dim host = If(effectiveHost, String.Empty).Trim().Trim("["c, "]"c)
         If ListenOnAllAddresses.Contains(host) Then host = LocalBrowseHost
         If host.Contains(":") Then host = "[" & host & "]"
-        Return "http://" & host & ":" & currentAppSettings.ServerPort
+
+        Dim candidate = "http://" & host & ":" & port
+        Dim parsed As Uri = Nothing
+        If Not Uri.TryCreate(candidate & "/", UriKind.Absolute, parsed) Then Return Nothing
+        Return candidate
     End Function
 
 #End Region
@@ -537,21 +621,32 @@ Partial Class MainWindow
     ''' <summary>A line from llama-server (background thread) - add it on the UI thread.
     ''' Any output also counts as "the model is being used" for the idle check.</summary>
     Private Sub OnServerOutputReceived(line As String)
-        lastServerActivityUtc = DateTime.UtcNow
+        Interlocked.Exchange(lastServerActivityTicks, DateTime.UtcNow.Ticks)
         Dispatcher.InvokeAsync(Sub() AppendServerLog(line))
     End Sub
 
     ''' <summary>Adds a line to the log (and the log file, if on), keeping it scrolled to the bottom and within size.</summary>
     Private Sub AppendServerLog(line As String)
+        If hasShutDown Then Return
+
         If currentAppSettings IsNot Nothing AndAlso currentAppSettings.SaveServerLogToFile Then
             If serverLogFile Is Nothing Then serverLogFile = New ServerLogFile()
             serverLogFile.WriteLine(line)
         End If
 
-        server_log_text.AppendText(line & Environment.NewLine)
-        If server_log_text.Text.Length > MaxLogCharacters Then
-            ' Keep the newest half.
-            server_log_text.Text = server_log_text.Text.Substring(server_log_text.Text.Length - MaxLogCharacters \ 2)
+        Dim lineWithBreak = line & Environment.NewLine
+        server_log_text.AppendText(lineWithBreak)
+        serverLogCharCount += lineWithBreak.Length
+        If serverLogCharCount > MaxLogCharacters Then
+            Dim currentText = server_log_text.Text
+            If currentText.Length > MaxLogCharacters Then
+                ' Keep the newest half.
+                Dim keptText = currentText.Substring(currentText.Length - MaxLogCharacters \ 2)
+                server_log_text.Text = keptText
+                serverLogCharCount = keptText.Length
+            Else
+                serverLogCharCount = currentText.Length
+            End If
         End If
         server_log_text.ScrollToEnd()
     End Sub
@@ -597,6 +692,7 @@ Partial Class MainWindow
 
     Private Sub OnClearServerLogClick(sender As Object, e As RoutedEventArgs) Handles clear_server_log.Click
         server_log_text.Clear()
+        serverLogCharCount = 0
     End Sub
 
     ''' <summary>Opens logs\llama-server.log in the default text editor.</summary>
@@ -608,7 +704,8 @@ Partial Class MainWindow
             Return
         End If
         Try
-            Process.Start(New ProcessStartInfo(ServerLogFile.CurrentLogPath) With {.UseShellExecute = True})
+            Using startedProcess = Process.Start(New ProcessStartInfo(ServerLogFile.CurrentLogPath) With {.UseShellExecute = True})
+            End Using
         Catch ex As ComponentModel.Win32Exception
             MessageDialog.ShowMessage(Me, "Couldn't open the log file", ex.Message)
         End Try

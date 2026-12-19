@@ -23,9 +23,6 @@ Partial Class MainWindow
 
 #Region "Broadcast state"
 
-    ''' <summary>True while controls are being filled from settings, so their events don't re-save.</summary>
-    Private isLoadingBroadcastSettings As Boolean
-
     ''' <summary>True if the running (or loading) server was started with Broadcast on.</summary>
     Private isRunningWithBroadcast As Boolean
 
@@ -43,14 +40,9 @@ Partial Class MainWindow
 
     ''' <summary>Fills the Broadcast controls from app settings. Called once on load.</summary>
     Private Sub InitialiseBroadcast()
-        isLoadingBroadcastSettings = True
-        Try
-            broadcast_require_password_switch.IsChecked = currentAppSettings.BroadcastRequirePassword
-            broadcast_password_text.Text = currentAppSettings.BroadcastPassword
-            ShowBroadcastState()
-        Finally
-            isLoadingBroadcastSettings = False
-        End Try
+        broadcast_require_password_switch.IsChecked = currentAppSettings.BroadcastRequirePassword
+        broadcast_password_text.Text = currentAppSettings.BroadcastPassword
+        ShowBroadcastState()
         RefreshConnectionDetails()
         RefreshFirewallStatus()
     End Sub
@@ -127,12 +119,17 @@ Partial Class MainWindow
     ''' <summary>Saves a typed password when the box loses focus (too short = put the previous one back).</summary>
     Private Async Sub OnBroadcastPasswordLostFocus(sender As Object, e As KeyboardFocusChangedEventArgs) Handles broadcast_password_text.LostKeyboardFocus
         Dim typedPassword = broadcast_password_text.Text.Trim()
-        If typedPassword = If(currentAppSettings.BroadcastPassword, String.Empty) Then Return
+        Dim previousPassword = If(currentAppSettings.BroadcastPassword, String.Empty)
+        If typedPassword = previousPassword Then Return
 
-        If typedPassword.Length > 0 AndAlso typedPassword.Length < MinimumPasswordLength Then
-            broadcast_password_text.Text = currentAppSettings.BroadcastPassword
+        Dim isTooShort = typedPassword.Length > 0 AndAlso typedPassword.Length < MinimumPasswordLength
+        Dim isClearedWhileRequired = typedPassword.Length = 0 AndAlso currentAppSettings.BroadcastRequirePassword
+
+        If isTooShort OrElse isClearedWhileRequired Then
+            broadcast_password_text.Text = previousPassword
             MessageDialog.ShowMessage(Me, "Password too short",
-                "Use at least " & MinimumPasswordLength & " characters (for example 1234). The previous password has been kept.")
+                "Use at least " & MinimumPasswordLength & " characters (for example 1234), or turn off 'Require password' above. " &
+                If(previousPassword.Length > 0, "The previous password has been kept.", "No password was saved."))
             Return
         End If
 
@@ -191,7 +188,6 @@ Partial Class MainWindow
 
         Dim primary = addresses.First()
         Dim serverAddress = "http://" & primary.Address & ":" & currentAppSettings.ServerPort
-        Dim password = currentAppSettings.GetEffectiveBroadcastPassword()
         Dim requiresPassword = currentAppSettings.BroadcastRequirePassword
 
         details.AppendLine("This PC on your network:  " & primary.Address & "   (" & primary.AdapterName & ")")
@@ -261,7 +257,8 @@ Partial Class MainWindow
     ''' <summary>Opens Windows Defender Firewall, where llama-server can be allowed on Private networks.</summary>
     Private Sub OnOpenFirewallClick(sender As Object, e As RoutedEventArgs) Handles broadcast_open_firewall.Click
         Try
-            Process.Start(New ProcessStartInfo("control.exe", "firewall.cpl") With {.UseShellExecute = True})
+            Using startedProcess = Process.Start(New ProcessStartInfo("control.exe", "firewall.cpl") With {.UseShellExecute = True})
+            End Using
         Catch ex As Exception
             MessageDialog.ShowMessage(Me, "Couldn't open Windows Firewall", ex.Message)
         End Try
@@ -271,37 +268,70 @@ Partial Class MainWindow
 
 #Region "Windows Firewall rule"
 
-    ''' <summary>Shows whether Prelude's firewall rule currently exists.</summary>
-    Private Sub RefreshFirewallStatus()
-        Dim ruleExists As Boolean
+    Private isFirewallOperationBusy As Boolean
+
+    ''' <summary>Shows whether Prelude's firewall rule currently exists and matches the current folder/port (off the UI thread).</summary>
+    Private Async Sub RefreshFirewallStatus()
+        If currentAppSettings Is Nothing OrElse broadcast_firewall_status Is Nothing Then Return
+        Dim serverPath = currentAppSettings.GetLlamaServerPath()
+        Dim port = currentAppSettings.ServerPort
+
+        Dim status As FirewallRuleStatus
         Try
-            ruleExists = FirewallRule.Exists()
+            status = Await Task.Run(Function() FirewallRule.GetStatus(serverPath, port))
         Catch ex As Exception
             broadcast_firewall_status.Text = "Couldn't check Windows Firewall: " & ex.Message
             Return
         End Try
-        broadcast_firewall_status.Text = If(ruleExists,
-            "Firewall rule added - other devices on your local network can connect while Broadcast is on.",
-            "No firewall rule yet - on a Public network other devices will be blocked until you add it.")
+
+        If Not isFirewallOperationBusy Then
+            broadcast_remove_firewall_rule.IsEnabled = (status <> FirewallRuleStatus.Missing)
+        End If
+
+        Select Case status
+            Case FirewallRuleStatus.MatchesCurrentSettings
+                broadcast_firewall_status.Text = "Firewall rule added - other devices on your local network can connect while Broadcast is on."
+            Case FirewallRuleStatus.OutOfDate
+                broadcast_firewall_status.Text = "A firewall rule exists, but for a different port or llama.cpp folder - click 'Allow through firewall' to update it."
+            Case Else
+                broadcast_firewall_status.Text = "No firewall rule yet - on a Public network other devices will be blocked until you add it."
+        End Select
     End Sub
 
-    ''' <summary>Adds the narrow rule for the current llama-server.exe and port (one admin prompt).</summary>
-    Private Sub OnAddFirewallRuleClick(sender As Object, e As RoutedEventArgs) Handles broadcast_add_firewall_rule.Click
+    ''' <summary>Adds the narrow rule for the current llama-server.exe and port (one admin prompt, off the UI thread).</summary>
+    Private Async Sub OnAddFirewallRuleClick(sender As Object, e As RoutedEventArgs) Handles broadcast_add_firewall_rule.Click
         Dim serverPath = currentAppSettings.GetLlamaServerPath()
         If Not IO.File.Exists(serverPath) Then
             MessageDialog.ShowMessage(Me, "llama.cpp not found", "Install or choose llama.cpp first (llama.cpp & Folders) - the rule is tied to its llama-server.exe.")
             Return
         End If
 
-        Dim failure = FirewallRule.Add(serverPath, currentAppSettings.ServerPort)
-        If failure.Length > 0 Then MessageDialog.ShowMessage(Me, "Firewall rule not added", failure)
+        Dim port = currentAppSettings.ServerPort
+        SetFirewallButtonsBusy(True)
+        Try
+            Dim failure = Await Task.Run(Function() FirewallRule.Add(serverPath, port))
+            If failure.Length > 0 Then MessageDialog.ShowMessage(Me, "Firewall rule not added", failure)
+        Finally
+            SetFirewallButtonsBusy(False)
+        End Try
         RefreshFirewallStatus()
     End Sub
 
-    Private Sub OnRemoveFirewallRuleClick(sender As Object, e As RoutedEventArgs) Handles broadcast_remove_firewall_rule.Click
-        Dim failure = FirewallRule.Remove()
-        If failure.Length > 0 Then MessageDialog.ShowMessage(Me, "Firewall rule not removed", failure)
+    Private Async Sub OnRemoveFirewallRuleClick(sender As Object, e As RoutedEventArgs) Handles broadcast_remove_firewall_rule.Click
+        SetFirewallButtonsBusy(True)
+        Try
+            Dim failure = Await Task.Run(Function() FirewallRule.Remove())
+            If failure.Length > 0 Then MessageDialog.ShowMessage(Me, "Firewall rule not removed", failure)
+        Finally
+            SetFirewallButtonsBusy(False)
+        End Try
         RefreshFirewallStatus()
+    End Sub
+
+    Private Sub SetFirewallButtonsBusy(isBusy As Boolean)
+        isFirewallOperationBusy = isBusy
+        broadcast_add_firewall_rule.IsEnabled = Not isBusy
+        broadcast_remove_firewall_rule.IsEnabled = Not isBusy
     End Sub
 
 #End Region

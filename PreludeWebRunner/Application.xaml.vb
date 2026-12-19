@@ -22,6 +22,7 @@
 
 Imports System.Globalization
 Imports System.IO
+Imports System.Threading
 Imports System.Windows.Threading
 
 Class Application
@@ -33,10 +34,10 @@ Class Application
     Private Const CrashTimeFormat As String = "yyyy-MM-dd HH:mm:ss"
 
     ''' <summary>
-    ''' True once an error has been logged and shown. An error on the UI thread is reported to both
+    ''' 1 once an error has been logged and shown (set atomically). An error on the UI thread may hit both
     ''' handlers below, so this stops it being logged twice (or a second message appearing).
     ''' </summary>
-    Private Shared crashAlreadyReported As Boolean
+    Private Shared crashReportedFlag As Integer
 
     Protected Overrides Sub OnStartup(e As StartupEventArgs)
         MyBase.OnStartup(e)
@@ -66,7 +67,7 @@ Class Application
 
         ' Safety nets: whatever happens, never leave a model loaded after Prelude has gone.
         AddHandler AppDomain.CurrentDomain.UnhandledException, AddressOf OnUnhandledException
-        AddHandler AppDomain.CurrentDomain.ProcessExit, Sub(sender As Object, args As EventArgs) LlamaServerProcess.StopAll()
+        AddHandler AppDomain.CurrentDomain.ProcessExit, Sub(sender As Object, args As EventArgs) EmergencyCleanUp()
         AddHandler DispatcherUnhandledException, AddressOf OnDispatcherUnhandledException
 
         ' Normal mode: show the main window. The app closes when it does.
@@ -97,17 +98,21 @@ Class Application
 
     ''' <summary>Last-chance clean-up whenever the app exits normally.</summary>
     Protected Overrides Sub OnExit(e As ExitEventArgs)
-        LlamaServerProcess.StopAll()
+        EmergencyCleanUp()
+        SingleInstance.Release()
         MyBase.OnExit(e)
     End Sub
 
     ''' <summary>
     ''' An error nothing else caught, on the UI thread: unload the model, record the error in crash.log
-    ''' and tell the user, before WPF closes Prelude.
+    ''' and tell the user, before closing Prelude cleanly.
     ''' </summary>
     Private Sub OnDispatcherUnhandledException(sender As Object, e As DispatcherUnhandledExceptionEventArgs)
-        LlamaServerProcess.StopAll()
+        EmergencyCleanUp()
+        If preludeWindow IsNot Nothing Then preludeWindow.HideTrayIconOnCrash()
         ReportCrash(e.Exception, showMessage:=True)
+        e.Handled = True
+        Shutdown(1)
     End Sub
 
     ''' <summary>
@@ -115,8 +120,17 @@ Class Application
     ''' process ends. (No message here: this may not be the UI thread.)
     ''' </summary>
     Private Sub OnUnhandledException(sender As Object, e As UnhandledExceptionEventArgs)
-        LlamaServerProcess.StopAll()
+        EmergencyCleanUp()
         ReportCrash(TryCast(e.ExceptionObject, Exception), showMessage:=False)
+    End Sub
+
+    ''' <summary>Stops every llama-server and deletes any temporary plain-text Broadcast password file.</summary>
+    Private Shared Sub EmergencyCleanUp()
+        LlamaServerProcess.StopAll()
+        Try
+            If File.Exists(AppPaths.ApiKeyFile) Then File.Delete(AppPaths.ApiKeyFile)
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+        End Try
     End Sub
 
     ''' <summary>
@@ -124,8 +138,7 @@ Class Application
     ''' saying what happened and where the details are. Only the first error is reported.
     ''' </summary>
     Private Shared Sub ReportCrash(crashError As Exception, showMessage As Boolean)
-        If crashAlreadyReported OrElse crashError Is Nothing Then Return
-        crashAlreadyReported = True
+        If crashError Is Nothing OrElse Interlocked.CompareExchange(crashReportedFlag, 1, 0) <> 0 Then Return
 
         Dim savedToLog = WriteCrashLog(crashError)
 

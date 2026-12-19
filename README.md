@@ -3,12 +3,12 @@
 Run and manage local AI models on Windows with custom profiles and settings for each model.  Easily connect your models to your preferred agent/harness and broadcast models on your local network for local-only inference or with web access.
 
 <p align="center">
-<br><a href="Screenshots/screenshot-ui-base.png"><img src="Screenshots/screenshot-ui-base.png" alt="UI Preview" width="720" align="centre"></a>
+<br><a href="Screenshots/screenshot-ui-base.png"><img src="Screenshots/screenshot-ui-base.png" alt="UI Preview" width="720" align="center"></a>
 </p>
 
 ## About
 
-Run local language models with web access on Windows, on the CPU, through a simple window around
+Run local language models with web access on Windows, on the CPU or GPU (Vulkan / CUDA), through a simple window around
 [llama.cpp](https://github.com/ggml-org/llama.cpp).
 
 Prelude is a single program, `PreludeWebRunner.exe`. Copy it to any folder you can write to and run it:
@@ -24,7 +24,7 @@ its themes and model presets are compiled into the `.exe`, so nothing else needs
 - Load a local model, choose your settings and click Run. Click the Web button to open a local web chat UI and click the Broadcast button to share your currently selected model across your WiFi network for other devices to use.  
 
 <p align="center">
-<a href="Screenshots/screenshot-ui-settings.png"><img src="Screenshots/screenshot-ui-settings.png" alt="Settings Preview" width="600" align="centre"></a>
+<a href="Screenshots/screenshot-ui-settings.png"><img src="Screenshots/screenshot-ui-settings.png" alt="Settings Preview" width="600" align="center"></a>
 </p>
 
 ## Prelude Files
@@ -33,22 +33,33 @@ Prelude keeps everything in the folder it runs from, and only creates a file whe
 
 | File or folder | Created when | What it is |
 | --- | --- | --- |
-| `app-settings.json` | Prelude starts and it isn't there | Application settings: folders, theme, window, Web Access, Broadcast... |
+| `app_config.json` | Prelude starts and it isn't there | Application settings: folders, theme, window, Web Access, Broadcast... |
+| `app_themes.json` | You choose the **Custom** theme and confirm | Your custom theme(s), with a commented guide to every colour option |
 | `models\` | The model list is first shown (default models folder only) | Put your `.gguf` model files here |
 | `llama\` | You download llama.cpp from inside Prelude | The llama.cpp program files |
 | `model-profiles.json` | You save or import your first model profile | Every model profile you have saved |
 | `logs\` | You turn on saving the server log, or Prelude closes because of an error | `llama-server.log` (and the previous run's log); `crash.log` with the error details |
 | `webui-config.json`, `mcp-servers.json` | You start a model (Web Access on, for the second) | Handed to llama-server each time |
-| `broadcast-api-key.txt` | You share a model with a password | Deleted again when the model stops |
+| `broadcast-api-key.txt` | You share a model with a password | Deleted again once the model has loaded (or stops) |
 
-If Prelude can't create `app-settings.json` (for example because it is in Program Files or on read-only
+If Prelude can't create `app_config.json` (for example because it is in Program Files or on read-only
 storage), it says so when it opens. Move `PreludeWebRunner.exe` to a folder you can write to, such as one in
 your Documents.
 
 ## Themes
 
-Six themes are built in: **Prelude** (the default), **Dark**, **Light**, **Cyber Magenta**, **Electric Cyan**
-and **Amber**. Choose one under *Advanced Settings > Application > Appearance > Theme*.
+Six themes are built into the `.exe`: **Prelude** (the default), **Dark**, **Light**, **Cyber Magenta**,
+**Electric Cyan** and **Amber**. Choose one under *Advanced Settings > Application > Appearance > Theme*.
+
+You can also create your own themes without rebuilding:
+
+- Choose **Custom** in the Theme menu. If `app_themes.json` does not exist in Prelude's folder yet, Prelude
+  asks whether to create a commented template `app_themes.json` for you.
+- Edit the `"Custom"` theme in `app_themes.json`, or add extra theme entries (such as `"YellowTheme"`) inside
+  its `"themes"` array. Opening the Theme menu or selecting a custom theme reloads `app_themes.json` and
+  applies changes immediately.
+- On start-up, if `app_themes.json` is present next to `PreludeWebRunner.exe`, Prelude loads any custom
+  themes into the Theme menu automatically (and selects one only if it was active on the last run).
 
 ## Model presets
 
@@ -93,17 +104,16 @@ created when you save your first one. **Show profiles file** opens it in File Ex
   file is first renamed to `model-profiles.broken-<date>_<time>.json`, so nothing in it is lost.
 
 <p align="center">
-<br><a href="PreludeWebRunner/Assets/app_logo.png"><img src="PreludeWebRunner/Assets/app_logo.png" alt="Prelude Llama head Logo" width="100" align="centre"></a>
+<br><a href="PreludeWebRunner/Assets/app_logo.png"><img src="PreludeWebRunner/Assets/app_logo.png" alt="Prelude Llama head Logo" width="100" align="center"></a>
 </p>
 
 ## Building from source
 
-1. Open `PreludeWebRunner.sln` in Visual Studio (VB.NET WPF project for .NET Framework 4.8
-.
+1. Open `PreludeWebRunner.sln` in Visual Studio (VB.NET WPF project for .NET Framework 4.8).
 2. Build. The output is a single `PreludeWebRunner.exe` in `PreludeWebRunner\bin\Debug` or `bin\Release`.
 
 The themes (`PreludeWebRunner\Themes\*.json`) and presets (`PreludeWebRunner\model-defaults.json`) are
-compiled into the `.exe` as resource files. This was done as creating the files on the fly was causing fale-positives with Defender.
+compiled into the `.exe` as resource files. This was done as creating the files on the fly was causing false-positives with Defender.
 
 ### Adding a theme
 
@@ -142,7 +152,7 @@ If an earlier build left a `model-defaults.json` in your `bin` folder, delete it
 your own override and it would hide changes you make to the built-in presets.
 
 <p align="center">
-<a href="Screenshots/screenshot-ui-full-dark.png"><img src="Screenshots/screenshot-ui-full-dark.png" alt="Full UI Preview" width="800" align="centre"></a>
+<a href="Screenshots/screenshot-ui-full-dark.png"><img src="Screenshots/screenshot-ui-full-dark.png" alt="Full UI Preview" width="800" align="center"></a>
 </p>
 
 

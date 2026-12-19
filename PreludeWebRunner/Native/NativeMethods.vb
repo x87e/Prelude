@@ -193,6 +193,45 @@ Friend NotInheritable Class NativeMethods
     Friend Shared Function AssignProcessToJobObject(jobHandle As IntPtr, processHandle As IntPtr) As <MarshalAs(UnmanagedType.Bool)> Boolean
     End Function
 
+    ''' <summary>Closes an open Windows handle (job object, directory handle, etc.).</summary>
+    <DllImport("kernel32.dll", SetLastError:=True)>
+    Friend Shared Function CloseHandle(handle As IntPtr) As <MarshalAs(UnmanagedType.Bool)> Boolean
+    End Function
+
+#End Region
+
+#Region "Atomic file replacement and real folder paths"
+
+    ''' <summary>MoveFileEx flag: replace the destination file in one step if it already exists.</summary>
+    Friend Const MOVEFILE_REPLACE_EXISTING As Integer = &H1
+    ''' <summary>MoveFileEx flag: wait until the rename is flushed on disk before returning.</summary>
+    Friend Const MOVEFILE_WRITE_THROUGH As Integer = &H8
+
+    ''' <summary>Renames / replaces a file in a single operation (works on NTFS, FAT32/exFAT and network drives).</summary>
+    <DllImport("kernel32.dll", EntryPoint:="MoveFileExW", CharSet:=CharSet.Unicode, SetLastError:=True)>
+    Friend Shared Function MoveFileEx(existingFileName As String, newFileName As String, flags As Integer) As <MarshalAs(UnmanagedType.Bool)> Boolean
+    End Function
+
+    Friend Const FILE_SHARE_ALL As Integer = &H1 Or &H2 Or &H4
+    Friend Const OPEN_EXISTING As Integer = 3
+    ''' <summary>Required by CreateFile when opening a directory handle (needed to resolve symlinks / junctions).</summary>
+    Friend Const FILE_FLAG_BACKUP_SEMANTICS As Integer = &H2000000
+    Friend Shared ReadOnly INVALID_HANDLE_VALUE As New IntPtr(-1)
+
+    <DllImport("kernel32.dll", EntryPoint:="CreateFileW", CharSet:=CharSet.Unicode, SetLastError:=True)>
+    Friend Shared Function CreateFile(fileName As String, desiredAccess As Integer, shareMode As Integer,
+                                      securityAttributes As IntPtr, creationDisposition As Integer,
+                                      flagsAndAttributes As Integer, templateFile As IntPtr) As IntPtr
+    End Function
+
+    ''' <summary>Resolves a file/directory handle to its true target path (following junctions and symbolic links).</summary>
+    <DllImport("kernel32.dll", EntryPoint:="GetFinalPathNameByHandleW", CharSet:=CharSet.Unicode, SetLastError:=True)>
+    Friend Shared Function GetFinalPathNameByHandle(fileHandle As IntPtr,
+                                                    <Out> filePath As Text.StringBuilder,
+                                                    filePathCapacity As Integer,
+                                                    flags As Integer) As Integer
+    End Function
+
 #End Region
 
 #Region "Keeping the PC awake"

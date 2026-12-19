@@ -2,7 +2,7 @@
   "families": [
     {
       "name": "Qwen 3.5",
-      "matchFilenames": [ "qwen3.5", "qwen3_5", "qwen35", "qwen-3.5" ],
+      "matchFilenames": [ "qwen3.5", "qwen3_5", "qwen35", "qwen-3.5", "qwen_3.5" ],
       "notes": "Chat = Qwen's non-thinking 'general tasks' values (thinking turned off). Coding = thinking mode 'precise coding' values. Sizes 0.8B-9B have thinking off unless it is switched on, which the Coding preset does.",
       "source": "https://unsloth.ai/docs/models/qwen3.5 (Qwen's official recommendations)",
       "chat": {
@@ -36,7 +36,7 @@
     },
     {
       "name": "Qwen 3",
-      "matchFilenames": [ "qwen3" ],
+      "matchFilenames": [ "qwen3", "qwen-3", "qwen_3" ],
       "notes": "Chat = non-thinking values (thinking off). Coding = thinking-mode values.",
       "source": "Qwen3 model card (best practices)",
       "chat": {
@@ -136,7 +136,7 @@
     {
       "name": "LFM 2.5 (Liquid)",
       "matchFilenames": [ "lfm" ],
-      "notes": "Liquid AI recommends very low temperature for these small models. They are not designed for coding, so both presets are the same.",
+      "notes": "Liquid AI recommends very low temperature for these small models. They are not designed for coding, so both presets use the same sampling values; Coding only uses a larger context.",
       "source": "https://unsloth.ai/docs/models/tutorials/lfm2.5 (Liquid AI's recommendations)",
       "chat": {
         "temperature": 0.1, "topP": 0.1, "topK": 50,

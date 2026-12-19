@@ -46,6 +46,12 @@ Class NumberBox
     ''' <summary>True while code (not the user) is changing the text, so TextChanged doesn't loop back.</summary>
     Private isUpdatingText As Boolean
 
+    ''' <summary>
+    ''' Raised when the user finishes changing the value: clicking the up/down arrows, pressing Up/Down
+    ''' or Enter, or leaving the box. Not raised when code sets Value directly.
+    ''' </summary>
+    Public Event ValueCommitted As EventHandler
+
 #Region "Dependency properties"
 
     Public Shared ReadOnly ValueProperty As DependencyProperty =
@@ -64,7 +70,8 @@ Class NumberBox
         DependencyProperty.Register("Increment", GetType(Double), GetType(NumberBox), New PropertyMetadata(1.0))
 
     Public Shared ReadOnly DecimalPlacesProperty As DependencyProperty =
-        DependencyProperty.Register("DecimalPlaces", GetType(Integer), GetType(NumberBox), New PropertyMetadata(0))
+        DependencyProperty.Register("DecimalPlaces", GetType(Integer), GetType(NumberBox),
+                                    New PropertyMetadata(0, AddressOf OnDecimalPlacesPropertyChanged))
 
     Public Shared ReadOnly DefaultValueProperty As DependencyProperty =
         DependencyProperty.Register("DefaultValue", GetType(Nullable(Of Double)), GetType(NumberBox),
@@ -166,6 +173,13 @@ Class NumberBox
         box.UpdatePlaceholder()
     End Sub
 
+    ''' <summary>DecimalPlaces changed: re-format both the displayed number and any "Default: x" hint.</summary>
+    Private Shared Sub OnDecimalPlacesPropertyChanged(target As DependencyObject, e As DependencyPropertyChangedEventArgs)
+        Dim box = DirectCast(target, NumberBox)
+        box.UpdatePlaceholder()
+        box.ShowValueInTextBox()
+    End Sub
+
 #End Region
 
 #Region "Typing, pasting and keys"
@@ -176,15 +190,27 @@ Class NumberBox
         If Not IsAllowedPartialNumber(resultingText) Then e.Handled = True
     End Sub
 
-    ''' <summary>Cancels a paste that would make the text an invalid number.</summary>
+    ''' <summary>Cancels a paste that would make the text an invalid number, and strips outer spaces/newlines.</summary>
     Private Sub OnNumberTextPasting(sender As Object, e As DataObjectPastingEventArgs)
         If Not e.DataObject.GetDataPresent(DataFormats.UnicodeText) Then
             e.CancelCommand()
             Return
         End If
 
-        Dim pastedText = CStr(e.DataObject.GetData(DataFormats.UnicodeText)).Trim()
-        If Not IsAllowedPartialNumber(GetTextAfterInsert(pastedText)) Then e.CancelCommand()
+        Dim rawText = TryCast(e.DataObject.GetData(DataFormats.UnicodeText), String)
+        If rawText Is Nothing Then
+            e.CancelCommand()
+            Return
+        End If
+
+        Dim pastedText = rawText.Trim()
+        If Not IsAllowedPartialNumber(GetTextAfterInsert(pastedText)) Then
+            e.CancelCommand()
+            Return
+        End If
+        If Not String.Equals(rawText, pastedText, StringComparison.Ordinal) Then
+            e.DataObject = New DataObject(DataFormats.UnicodeText, pastedText)
+        End If
     End Sub
 
     ''' <summary>Up / Down arrow keys step the value; Space is blocked (it doesn't go through text input checks); Enter commits.</summary>
@@ -259,6 +285,7 @@ Class NumberBox
         Value = CleanUpNumber(startingValue + direction * Increment)
         ' Put the caret at the end so further typing continues naturally.
         number_text.CaretIndex = number_text.Text.Length
+        RaiseEvent ValueCommitted(Me, EventArgs.Empty)
     End Sub
 
     ''' <summary>Reads the text as a final number (clamped and rounded), or clears it if it isn't valid.</summary>
@@ -275,6 +302,7 @@ Class NumberBox
 
         ' Always reformat, even if Value didn't change (e.g. "0.50" -> "0.5").
         ShowValueInTextBox()
+        RaiseEvent ValueCommitted(Me, EventArgs.Empty)
     End Sub
 
     ''' <summary>Clamps to Minimum..Maximum and rounds to DecimalPlaces.</summary>
@@ -327,7 +355,7 @@ Class NumberBox
     Private Function IsAllowedPartialNumber(candidateText As String) As Boolean
         Dim signPart = If(Minimum < 0, "-?", String.Empty)
         Dim decimalPart = If(DecimalPlaces > 0, "(\.\d*)?", String.Empty)
-        Dim pattern = "^" & signPart & "\d*" & decimalPart & "$"
+        Dim pattern = "^" & signPart & "\d*" & decimalPart & "\z"
         Return Regex.IsMatch(candidateText, pattern)
     End Function
 

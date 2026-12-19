@@ -1,7 +1,7 @@
 ﻿' =====================================================================
 '  AppSettings.vb
 '  ---------------------------------------------------------------------
-'  App-wide settings saved in "app-settings.json" next to the .exe:
+'  App-wide settings saved in "app_config.json" next to the .exe:
 '  which llama.cpp folder and models folder to use, which llama.cpp build
 '  to download, the server address, the last model picked, the Web Access
 '  and Broadcast options (also read by the built-in web tool server), and
@@ -10,18 +10,21 @@
 '  Secrets (Broadcast password, Brave API key) are written encrypted with
 '  SecretProtector (Windows DPAPI). Files from before encryption still
 '  load: their plain-text values are read once and re-saved encrypted.
-'  (Per-model launch settings are a later feature.)
 ' =====================================================================
 
 Imports System.IO
 Imports System.Runtime.Serialization
+Imports System.Web.Script.Serialization
 
 <DataContract>
 Public Class AppSettings
 
 #Region "Defaults"
 
-    ''' <summary>Only reachable from this PC. (Sharing on the network is the later "Broadcast" feature.)</summary>
+    ''' <summary>Written into exported settings files so Import can tell Prelude settings apart from model profiles or other JSON files.</summary>
+    Public Const FileKind As String = "prelude-app-settings"
+
+    ''' <summary>Only reachable from this PC (see Broadcast for sharing on the network).</summary>
     Public Const DefaultServerHost As String = "127.0.0.1"
     ''' <summary>The port llama-server has traditionally used. Always passed explicitly, because newer
     ''' llama.cpp versions changed their built-in default.</summary>
@@ -44,6 +47,8 @@ Public Class AppSettings
     ' --- Application page ---
     ''' <summary>Unload-when-idle is off unless the user sets a number of minutes.</summary>
     Public Const DefaultIdleStopMinutes As Integer = 0
+    ''' <summary>Highest idle limit offered in the UI (24 hours), also protects TimeSpan.FromMinutes from overflow.</summary>
+    Public Const MaximumIdleStopMinutes As Integer = 1440
 
     ''' <summary>
     ''' Raised whenever the window's default size changes, so a remembered position saved with the
@@ -54,6 +59,10 @@ Public Class AppSettings
 #End Region
 
 #Region "Saved values"
+
+    ''' <summary>Identifies exported settings files ("prelude-app-settings"). Optional on disk so older files still load.</summary>
+    <DataMember(Name:="kind", Order:=0, EmitDefaultValue:=False)>
+    Public Property Kind As String
 
     ''' <summary>Custom llama.cpp folder chosen by the user. Empty = use the default "llama" folder.</summary>
     <DataMember(Name:="customLlamaFolder")>
@@ -398,13 +407,28 @@ Public Class AppSettings
 
     ''' <summary>Replaces any unknown / out-of-range values (e.g. from a hand-edited file) with defaults.</summary>
     Private Sub NormaliseApplicationOptions()
+        ServerHost = If(String.IsNullOrWhiteSpace(ServerHost), DefaultServerHost, ServerHost.Trim())
+        If ServerPort < 1 OrElse ServerPort > 65535 Then ServerPort = DefaultServerPort
+        LlamaBuildId = LlamaBuildOption.FindById(LlamaBuildId).Id
+        WebSearchProvider = WebSearchProviderOption.FindById(WebSearchProvider).Id
+        If WebSearchMaxResults < WebSearchService.MinimumResults OrElse WebSearchMaxResults > WebSearchService.MaximumResults Then
+            WebSearchMaxResults = DefaultWebSearchMaxResults
+        End If
+        If WebPageMaxCharacters < WebSearchService.MinimumPageCharacters OrElse WebPageMaxCharacters > WebSearchService.MaximumPageCharacters Then
+            WebPageMaxCharacters = DefaultWebPageMaxCharacters
+        End If
+
         CloseBehaviour = ApplicationOptions.ValidOrDefault(ApplicationOptions.CloseBehaviourChoices, CloseBehaviour, ApplicationOptions.CloseExits)
         ServerPriority = ApplicationOptions.ValidOrDefault(ApplicationOptions.PriorityChoices, ServerPriority, ApplicationOptions.PriorityNormal)
         RestartBehaviour = ApplicationOptions.ValidOrDefault(ApplicationOptions.RestartBehaviourChoices, RestartBehaviour, ApplicationOptions.RestartAsk)
         ModelSortOrder = ApplicationOptions.ValidOrDefault(ApplicationOptions.ModelSortChoices, ModelSortOrder, ApplicationOptions.SortByName)
         UpdateCheckFrequency = ApplicationOptions.ValidOrDefault(ApplicationOptions.UpdateCheckChoices, UpdateCheckFrequency, ApplicationOptions.UpdateCheckWeekly)
         UiScalePercent = ApplicationOptions.NormaliseUiScale(UiScalePercent)
-        IdleStopMinutes = Math.Max(0, IdleStopMinutes)
+        IdleStopMinutes = Math.Min(Math.Max(0, IdleStopMinutes), MaximumIdleStopMinutes)
+        If CustomLlamaFolder Is Nothing Then CustomLlamaFolder = String.Empty
+        If CustomModelsFolder Is Nothing Then CustomModelsFolder = String.Empty
+        If LastModelPath Is Nothing Then LastModelPath = String.Empty
+        If SearxngUrl Is Nothing Then SearxngUrl = String.Empty
         If LastSectionName Is Nothing Then LastSectionName = String.Empty
         If LastUpdateCheckUtc Is Nothing Then LastUpdateCheckUtc = String.Empty
     End Sub
@@ -421,7 +445,8 @@ Public Class AppSettings
     End Sub
 
     ''' <summary>
-    ''' Loads app-settings.json, or returns defaults if it doesn't exist or can't be read.
+    ''' Loads app_config.json (or migrates an older app-settings.json if app_config.json doesn't exist
+    ''' yet), or returns defaults if neither exists or can't be read.
     ''' An older file with plain-text secrets is re-saved straight away so they are encrypted on disk.
     ''' </summary>
     Public Shared Function LoadOrDefault() As AppSettings
@@ -431,6 +456,13 @@ Public Class AppSettings
                 If loaded.NeedsEncryptionUpgrade Then TryResave(loaded)
                 Return loaded
             End If
+
+            ' One-time migration from the older app-settings.json name (leaves the old file untouched).
+            If File.Exists(AppPaths.LegacyAppSettingsFile) Then
+                Dim migrated = JsonFile.Load(Of AppSettings)(AppPaths.LegacyAppSettingsFile)
+                TryResave(migrated)
+                Return migrated
+            End If
         Catch ex As Exception
             ' A damaged file shouldn't stop the app starting; fall back to defaults (it is rewritten on next save).
             Debug.WriteLine("Could not read app settings: " & ex.Message)
@@ -438,7 +470,7 @@ Public Class AppSettings
         Return New AppSettings()
     End Function
 
-    ''' <summary>Writes app-settings.json. Failures are reported to the caller.</summary>
+    ''' <summary>Writes app_config.json. Failures are reported to the caller.</summary>
     Public Sub Save()
         JsonFile.Save(AppPaths.AppSettingsFile, Me)
     End Sub
@@ -453,19 +485,66 @@ Public Class AppSettings
     End Sub
 
     ''' <summary>
-    ''' A copy of these settings that is safe to give to another PC: no password, no API key and no
-    ''' window position (both are specific to this PC / Windows account).
+    ''' A copy of these settings that is safe to give to another PC: no password, no API key, no
+    ''' window position and no local model file history (all specific to this PC / Windows account).
     ''' </summary>
     Public Function CreateExportCopy() As AppSettings
         Dim exportCopy = JsonFile.Parse(Of AppSettings)(JsonFile.ToJsonText(Me))
+        exportCopy.Kind = FileKind
         exportCopy.BraveApiKey = String.Empty
         exportCopy.BroadcastPassword = String.Empty
+        exportCopy.LastModelPath = String.Empty
+        exportCopy.RecentModelPaths = New List(Of String)()
         exportCopy.HasSavedWindowPosition = False
         exportCopy.WindowLeft = 0
         exportCopy.WindowTop = 0
         exportCopy.WindowWidth = 0
         exportCopy.LastUpdateCheckUtc = String.Empty
         Return exportCopy
+    End Function
+
+    ''' <summary>Known property names used to recognise settings files exported before the "kind" field existed.</summary>
+    Private Shared ReadOnly KnownLegacySettingsKeys As New HashSet(Of String)(StringComparer.Ordinal) From {
+        "serverHost", "serverPort", "llamaBuild", "theme", "uiScalePercent",
+        "closeBehaviour", "webAccessEnabled", "broadcastEnabled", "customModelsFolder", "customLlamaFolder"
+    }
+
+    ''' <summary>
+    ''' Checks that a JSON file is really Prelude application settings (and not a model profile,
+    ''' model-defaults.json, or an unrelated file) before Import replaces the user's settings.
+    ''' </summary>
+    Public Shared Function IsValidSettingsJson(jsonText As String, ByRef problem As String) As Boolean
+        problem = String.Empty
+        Dim fields As Dictionary(Of String, Object)
+        Try
+            fields = TryCast(New JavaScriptSerializer() With {.MaxJsonLength = Integer.MaxValue}.DeserializeObject(jsonText), Dictionary(Of String, Object))
+        Catch ex As Exception When TypeOf ex Is ArgumentException OrElse TypeOf ex Is InvalidOperationException
+            problem = "That file isn't valid JSON (" & ex.Message & ")."
+            Return False
+        End Try
+
+        If fields Is Nothing Then
+            problem = "That file isn't a Prelude settings file."
+            Return False
+        End If
+
+        Dim kindObject As Object = Nothing
+        If fields.TryGetValue("kind", kindObject) Then
+            Dim kindText = TryCast(kindObject, String)
+            If String.Equals(kindText, FileKind, StringComparison.Ordinal) Then Return True
+            If String.Equals(kindText, ModelProfile.FileKind, StringComparison.Ordinal) OrElse
+               String.Equals(kindText, ModelProfilesFile.FileKind, StringComparison.Ordinal) Then
+                problem = "That file is a model profile, not Prelude application settings. Import it on the Model Presets page instead."
+                Return False
+            End If
+            problem = "That file isn't a Prelude settings file."
+            Return False
+        End If
+
+        If fields.Keys.Any(Function(key) KnownLegacySettingsKeys.Contains(key)) Then Return True
+
+        problem = "That file doesn't contain Prelude application settings."
+        Return False
     End Function
 
 #End Region

@@ -24,7 +24,10 @@ Public NotInheritable Class AppPaths
     Private Const LegacyProfilesFolderName As String = "profiles"
 
     ''' <summary>JSON files kept next to the .exe.</summary>
-    Private Const AppSettingsFileName As String = "app-settings.json"
+    Private Const AppSettingsFileName As String = "app_config.json"
+    ''' <summary>Older versions' settings file name (read once if app_config.json doesn't exist yet).</summary>
+    Private Const LegacyAppSettingsFileName As String = "app-settings.json"
+    Private Const CustomThemesFileName As String = "app_themes.json"
     Private Const ModelDefaultsFileName As String = "model-defaults.json"
     Private Const ModelProfilesFileName As String = "model-profiles.json"
     Private Const WebUiConfigFileName As String = "webui-config.json"
@@ -71,10 +74,24 @@ Public NotInheritable Class AppPaths
         End Get
     End Property
 
-    ''' <summary>App-wide settings (folders, build type, host/port).</summary>
+    ''' <summary>App-wide settings (folders, build type, host/port, appearance): "app_config.json" next to the .exe.</summary>
     Public Shared ReadOnly Property AppSettingsFile As String
         Get
             Return Path.Combine(ApplicationFolder, AppSettingsFileName)
+        End Get
+    End Property
+
+    ''' <summary>Older versions' settings file ("app-settings.json"). Only read once if app_config.json isn't there yet.</summary>
+    Public Shared ReadOnly Property LegacyAppSettingsFile As String
+        Get
+            Return Path.Combine(ApplicationFolder, LegacyAppSettingsFileName)
+        End Get
+    End Property
+
+    ''' <summary>Optional: user-defined colour themes ("app_themes.json"). Created only when the user chooses Custom and confirms.</summary>
+    Public Shared ReadOnly Property CustomThemesFile As String
+        Get
+            Return Path.Combine(ApplicationFolder, CustomThemesFileName)
         End Get
     End Property
 

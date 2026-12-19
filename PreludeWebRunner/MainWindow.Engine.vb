@@ -9,7 +9,7 @@
 '      options on the Application page)
 '    * server address (host / port)
 '    * the automatic llama.cpp update check when Prelude starts
-'  Saved in app-settings.json via currentAppSettings.
+'  Saved in app_config.json via currentAppSettings.
 ' =====================================================================
 
 Imports System.IO
@@ -20,7 +20,7 @@ Partial Class MainWindow
 
 #Region "Engine state"
 
-    ''' <summary>App-wide settings (folders, build, host/port, Application page), loaded from app-settings.json
+    ''' <summary>App-wide settings (folders, build, host/port, Application page), loaded from app_config.json
     ''' in the window's constructor.</summary>
     Private currentAppSettings As AppSettings
 
@@ -38,6 +38,13 @@ Partial Class MainWindow
     ''' <summary>Set while a llama.cpp download is running (lets the button cancel it).</summary>
     Private llamaDownloadCancellation As CancellationTokenSource
 
+    ''' <summary>True while controls are being filled from settings, so their change events don't re-save.</summary>
+    Private isLoadingEngineSettings As Boolean
+
+    ''' <summary>Counters used to ignore out-of-date background version checks and model folder scans.</summary>
+    Private llamaStatusRefreshId As Integer
+    Private modelListRefreshId As Integer
+
     ''' <summary>Button captions that change with state.</summary>
     Private Const DownloadLatestCaption As String = "Download latest"
     Private Const RedownloadCaption As String = "Re-download (force)"
@@ -47,10 +54,15 @@ Partial Class MainWindow
 
     ''' <summary>Fills the engine page from the app settings. Called on load (before the model list) and after an import.</summary>
     Private Sub InitialiseEngineSection()
-        llama_build_selector.ItemsSource = LlamaBuildOption.All
-        llama_build_selector.SelectedItem = LlamaBuildOption.FindById(currentAppSettings.LlamaBuildId)
-        server_host_text.Text = currentAppSettings.ServerHost
-        server_port_box.Value = currentAppSettings.ServerPort
+        isLoadingEngineSettings = True
+        Try
+            llama_build_selector.ItemsSource = LlamaBuildOption.All
+            llama_build_selector.SelectedItem = LlamaBuildOption.FindById(currentAppSettings.LlamaBuildId)
+            server_host_text.Text = currentAppSettings.ServerHost
+            server_port_box.Value = currentAppSettings.ServerPort
+        Finally
+            isLoadingEngineSettings = False
+        End Try
 
         RefreshLlamaStatus()
     End Sub
@@ -71,7 +83,12 @@ Partial Class MainWindow
 
     ''' <summary>Shows the setup dialog and carries out the user's choice.</summary>
     Private Sub ShowLlamaSetupDialog()
-        Dim dialog As New LlamaSetupDialog(currentAppSettings) With {.Owner = Me}
+        Dim dialog As New LlamaSetupDialog(currentAppSettings)
+        If IsWindowOnScreen() Then
+            dialog.Owner = Me
+        Else
+            dialog.WindowStartupLocation = WindowStartupLocation.CenterScreen
+        End If
         dialog.ShowDialog()
 
         Select Case dialog.Choice
@@ -81,6 +98,7 @@ Partial Class MainWindow
                 SaveAppSettings()
                 llama_download_status.Text = "Installed llama.cpp " & dialog.InstalledReleaseTag & "."
                 RefreshLlamaStatus()
+                RefreshFirewallStatus()
             Case LlamaSetupChoice.UseOwnFolder
                 ChooseCustomLlamaFolder()
             Case LlamaSetupChoice.OpenGitHubPage
@@ -98,6 +116,9 @@ Partial Class MainWindow
 
     ''' <summary>Updates the llama.cpp status lines (version lookup runs in the background).</summary>
     Private Async Sub RefreshLlamaStatus()
+        llamaStatusRefreshId += 1
+        Dim thisRefreshId = llamaStatusRefreshId
+
         Dim llamaFolder = currentAppSettings.GetLlamaFolder()
         Dim isInstalled = File.Exists(currentAppSettings.GetLlamaServerPath())
 
@@ -114,6 +135,8 @@ Partial Class MainWindow
 
         llama_status_text.Text = "Installed - checking version..."
         Dim installedTag = Await Task.Run(Function() LlamaCppInstaller.GetInstalledReleaseTag(llamaFolder))
+        If thisRefreshId <> llamaStatusRefreshId Then Return
+
         Dim installInfo = LlamaCppInstaller.ReadInstallInfo(llamaFolder)
         Dim buildName = If(installInfo Is Nothing, String.Empty, "  ·  " & LlamaBuildOption.FindById(installInfo.BuildId).DisplayName)
         llama_status_text.Text = "Installed: " & If(String.IsNullOrEmpty(installedTag), "version unknown", installedTag) & buildName
@@ -121,12 +144,16 @@ Partial Class MainWindow
 
     ''' <summary>Compares the installed release with the latest on GitHub.</summary>
     Private Async Sub OnCheckLlamaUpdateClick(sender As Object, e As RoutedEventArgs) Handles check_llama_update.Click
+        If llamaDownloadCancellation IsNot Nothing Then Return
         check_llama_update.IsEnabled = False
         llama_download_status.Text = "Checking GitHub for the latest release..."
         Try
             Dim llamaFolder = currentAppSettings.GetLlamaFolder()
             Dim latestRelease = Await LlamaCppInstaller.GetLatestReleaseAsync(GetChosenLlamaBuild(), CancellationToken.None)
             Dim installedTag = Await Task.Run(Function() LlamaCppInstaller.GetInstalledReleaseTag(llamaFolder))
+
+            ' If a download was started while the check was running, don't overwrite its progress message.
+            If llamaDownloadCancellation IsNot Nothing Then Return
 
             If String.IsNullOrEmpty(installedTag) Then
                 llama_download_status.Text = "Latest release: " & latestRelease.BuildTag & ". Installed version unknown or not installed - use '" &
@@ -138,9 +165,11 @@ Partial Class MainWindow
                 llama_download_status.Text = "Up to date (" & installedTag & ")."
             End If
         Catch ex As Exception
-            llama_download_status.Text = "Couldn't check for updates: " & ex.Message
+            If llamaDownloadCancellation Is Nothing Then
+                llama_download_status.Text = "Couldn't check for updates: " & ex.Message
+            End If
         Finally
-            check_llama_update.IsEnabled = True
+            check_llama_update.IsEnabled = (llamaDownloadCancellation Is Nothing)
         End Try
     End Sub
 
@@ -175,6 +204,7 @@ Partial Class MainWindow
             currentAppSettings.CustomLlamaFolder = String.Empty
             SaveAppSettings()
             llama_download_status.Text = "Installed llama.cpp " & installedTag & " (" & build.DisplayName & ")."
+            RefreshFirewallStatus()
         Catch ex As OperationCanceledException
             llama_download_status.Text = "Download cancelled - nothing was changed."
         Catch ex As Exception
@@ -205,6 +235,7 @@ Partial Class MainWindow
     End Sub
 
     Private Sub OnLlamaBuildChanged(sender As Object, e As SelectionChangedEventArgs) Handles llama_build_selector.SelectionChanged
+        If isLoadingEngineSettings Then Return
         Dim build = TryCast(llama_build_selector.SelectedItem, LlamaBuildOption)
         If build Is Nothing OrElse currentAppSettings Is Nothing Then Return
         currentAppSettings.LlamaBuildId = build.Id
@@ -226,8 +257,14 @@ Partial Class MainWindow
             Return
         End If
 
-        Dim chosenFolder = FolderPicker.PickFolder(Me, "Choose your llama.cpp folder (the one containing llama-server.exe)",
+        Dim chosenFolder As String
+        Try
+            chosenFolder = FolderPicker.PickFolder(Me, "Choose your llama.cpp folder (the one containing llama-server.exe)",
                                                    currentAppSettings.GetLlamaFolder())
+        Catch ex As Exception
+            MessageDialog.ShowMessage(Me, "Couldn't open folder picker", ex.Message)
+            Return
+        End Try
         If chosenFolder Is Nothing Then Return
 
         If Not File.Exists(Path.Combine(chosenFolder, AppPaths.LlamaServerExeName)) Then
@@ -240,6 +277,7 @@ Partial Class MainWindow
         SaveAppSettings()
         llama_download_status.Text = "Now using your own llama.cpp folder."
         RefreshLlamaStatus()
+        RefreshFirewallStatus()
     End Sub
 
     Private Sub OnUseDefaultLlamaFolderClick(sender As Object, e As RoutedEventArgs) Handles use_default_llama_folder.Click
@@ -251,6 +289,7 @@ Partial Class MainWindow
         SaveAppSettings()
         llama_download_status.Text = "Now using the default llama folder."
         RefreshLlamaStatus()
+        RefreshFirewallStatus()
     End Sub
 
     Private Sub OnOpenLlamaFolderClick(sender As Object, e As RoutedEventArgs) Handles open_llama_folder.Click
@@ -270,6 +309,9 @@ Partial Class MainWindow
     ''' the last used model if it's still there.
     ''' </summary>
     Private Async Function RefreshModelListAsync() As Task
+        modelListRefreshId += 1
+        Dim thisRefreshId = modelListRefreshId
+
         Dim modelsFolder = currentAppSettings.GetModelsFolder()
 
         ' Create the default folder so there's an obvious place to put models.
@@ -287,6 +329,9 @@ Partial Class MainWindow
         rescan_models.IsEnabled = False
 
         Dim foundModels = Await Task.Run(Function() ModelCatalog.FindModels(modelsFolder))
+        ' Ignore an older scan if the user switched folders or started another rescan in the meantime.
+        If thisRefreshId <> modelListRefreshId Then Return
+
         rescan_models.IsEnabled = True
         lastFoundModels = foundModels
 
@@ -361,6 +406,7 @@ Partial Class MainWindow
 
         If model.IsPlaceholder Then
             model_selector.ToolTip = "Put .gguf model files in the models folder, or choose a folder in Advanced Settings > llama.cpp & Folders."
+            UpdateAutoUseDescription()
             RefreshVisionFileChoices()
             Return
         End If
@@ -374,7 +420,13 @@ Partial Class MainWindow
     End Sub
 
     Private Async Sub OnChooseModelsFolderClick(sender As Object, e As RoutedEventArgs) Handles choose_models_folder.Click
-        Dim chosenFolder = FolderPicker.PickFolder(Me, "Choose your models folder", currentAppSettings.GetModelsFolder())
+        Dim chosenFolder As String
+        Try
+            chosenFolder = FolderPicker.PickFolder(Me, "Choose your models folder", currentAppSettings.GetModelsFolder())
+        Catch ex As Exception
+            MessageDialog.ShowMessage(Me, "Couldn't open folder picker", ex.Message)
+            Return
+        End Try
         If chosenFolder Is Nothing Then Return
         currentAppSettings.CustomModelsFolder = chosenFolder
         SaveAppSettings()
@@ -400,21 +452,38 @@ Partial Class MainWindow
 #Region "Server address"
 
     ''' <summary>Saves the host when the box loses focus (empty = back to the default).</summary>
-    Private Sub OnServerHostLostFocus(sender As Object, e As KeyboardFocusChangedEventArgs) Handles server_host_text.LostKeyboardFocus
+    Private Async Sub OnServerHostLostFocus(sender As Object, e As KeyboardFocusChangedEventArgs) Handles server_host_text.LostKeyboardFocus
+        If isLoadingEngineSettings OrElse currentAppSettings Is Nothing Then Return
         Dim enteredHost = server_host_text.Text.Trim()
         If enteredHost.Length = 0 Then enteredHost = AppSettings.DefaultServerHost
         server_host_text.Text = enteredHost
+        If String.Equals(enteredHost, currentAppSettings.ServerHost, StringComparison.OrdinalIgnoreCase) Then Return
+
         currentAppSettings.ServerHost = enteredHost
         SaveAppSettings()
+        If IsServerActive AndAlso Not currentAppSettings.BroadcastEnabled Then
+            Await OfferRestartAsync("Apply the new server address now?",
+                "The running model has to restart to listen on " & enteredHost & ":" & currentAppSettings.ServerPort & ".")
+        End If
     End Sub
 
-    ''' <summary>Saves the port when the box loses focus (empty = back to the saved value).</summary>
-    Private Sub OnServerPortLostFocus(sender As Object, e As KeyboardFocusChangedEventArgs) Handles server_port_box.LostKeyboardFocus
-        If server_port_box.Value.HasValue Then
-            currentAppSettings.ServerPort = CInt(server_port_box.Value.Value)
-            SaveAppSettings()
-        Else
+    ''' <summary>Saves the port when changed via the arrows, Enter, or losing focus (empty = back to the saved value).</summary>
+    Private Async Sub OnServerPortCommitted(sender As Object, e As EventArgs) Handles server_port_box.ValueCommitted
+        If isLoadingEngineSettings OrElse currentAppSettings Is Nothing Then Return
+        If Not server_port_box.Value.HasValue Then
             server_port_box.Value = currentAppSettings.ServerPort
+            Return
+        End If
+
+        Dim newPort = CInt(server_port_box.Value.Value)
+        If newPort = currentAppSettings.ServerPort Then Return
+        currentAppSettings.ServerPort = newPort
+        SaveAppSettings()
+        RefreshConnectionDetails()
+        RefreshFirewallStatus()
+        If IsServerActive Then
+            Await OfferRestartAsync("Apply the new port now?",
+                "The running model has to restart to listen on port " & newPort & ".")
         End If
     End Sub
 
@@ -422,7 +491,7 @@ Partial Class MainWindow
 
 #Region "Helpers"
 
-    ''' <summary>Writes app-settings.json; a failure is shown on the engine page rather than crashing.</summary>
+    ''' <summary>Writes app_config.json; a failure is shown on the engine page rather than crashing.</summary>
     Private Sub SaveAppSettings()
         Try
             currentAppSettings.Save()
@@ -463,13 +532,14 @@ Partial Class MainWindow
                                          "). Use '" & RedownloadCaption & "' to install it."
             ShowNotification("llama.cpp update available", updateText)
 
-            ' Offer to download now - but only if the window is visible and no model is using the files.
+            ' Offer to download now - but only if the window is visible, no download is already running, and no model is using the files.
             ' (Downloads go into the default "llama" folder, so this isn't offered while using your own folder.)
-            If Not IsWindowOnScreen() OrElse IsServerActive OrElse currentAppSettings.IsUsingCustomLlamaFolder Then Return
+            If Not IsWindowOnScreen() OrElse IsServerActive OrElse llamaDownloadCancellation IsNot Nothing OrElse
+               currentAppSettings.IsUsingCustomLlamaFolder Then Return
             Dim downloadNow = MessageDialog.ShowMessage(Me, "llama.cpp update available",
                 updateText & " Download and install it now? (The current version is kept if anything goes wrong.)",
                 "Download", "Later")
-            If downloadNow Then
+            If downloadNow AndAlso llamaDownloadCancellation Is Nothing AndAlso Not IsServerActive Then
                 ShowAdvancedSection(nav_engine)
                 OnDownloadLlamaClick(download_llama, New RoutedEventArgs())
             End If
@@ -482,7 +552,8 @@ Partial Class MainWindow
     ''' <summary>Opens a web address in the default browser.</summary>
     Private Sub OpenInBrowser(url As String)
         Try
-            Process.Start(New ProcessStartInfo(url) With {.UseShellExecute = True})
+            Using startedProcess = Process.Start(New ProcessStartInfo(url) With {.UseShellExecute = True})
+            End Using
         Catch ex As Exception
             MessageDialog.ShowMessage(Me, "Couldn't open the browser", url & Environment.NewLine & ex.Message)
         End Try
@@ -494,7 +565,12 @@ Partial Class MainWindow
             MessageDialog.ShowMessage(Me, "Folder not found", folder & " doesn't exist yet.")
             Return
         End If
-        Process.Start(New ProcessStartInfo("explorer.exe", ServerArgumentsBuilder.QuoteArgument(folder)) With {.UseShellExecute = True})
+        Try
+            Using startedProcess = Process.Start(New ProcessStartInfo("explorer.exe", ServerArgumentsBuilder.QuoteArgument(folder)) With {.UseShellExecute = True})
+            End Using
+        Catch ex As Exception
+            MessageDialog.ShowMessage(Me, "Couldn't open File Explorer", folder & Environment.NewLine & ex.Message)
+        End Try
     End Sub
 
 #End Region

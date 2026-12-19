@@ -63,7 +63,7 @@ Public Class WebSearchService
 
 #Region "Constants"
 
-    ' Provider IDs saved in app-settings.json.
+    ' Provider IDs saved in app_config.json.
     Public Const DuckDuckGoProviderId As String = "duckduckgo"
     Public Const BraveProviderId As String = "brave"
     Public Const SearxngProviderId As String = "searxng"
@@ -99,32 +99,38 @@ Public Class WebSearchService
 
 #Region "HTML patterns"
 
+    Private Shared ReadOnly HtmlRegexTimeout As TimeSpan = TimeSpan.FromSeconds(2)
+
     ' DuckDuckGo results page: each result title is <a class="result__a" href="...">title</a>,
     ' followed by <a class="result__snippet" ...>snippet</a>.
     Private Shared ReadOnly DuckDuckGoTitlePattern As New Regex("<a\b[^>]*class=""result__a""[^>]*>(?<title>.*?)</a>",
-                                                                RegexOptions.Singleline Or RegexOptions.IgnoreCase)
+                                                                RegexOptions.Singleline Or RegexOptions.IgnoreCase, HtmlRegexTimeout)
     Private Shared ReadOnly DuckDuckGoSnippetPattern As New Regex("class=""result__snippet""[^>]*>(?<snippet>.*?)</(?:a|div)>",
-                                                                  RegexOptions.Singleline Or RegexOptions.IgnoreCase)
-    Private Shared ReadOnly HrefPattern As New Regex("href=""(?<href>[^""]*)""", RegexOptions.IgnoreCase)
+                                                                  RegexOptions.Singleline Or RegexOptions.IgnoreCase, HtmlRegexTimeout)
+    Private Shared ReadOnly HrefPattern As New Regex("href=""(?<href>[^""]*)""", RegexOptions.IgnoreCase, HtmlRegexTimeout)
     ''' <summary>DuckDuckGo wraps result links as "//duckduckgo.com/l/?uddg=REAL-URL&amp;...".</summary>
-    Private Shared ReadOnly DuckDuckGoRedirectPattern As New Regex("[?&]uddg=(?<target>[^&]+)", RegexOptions.IgnoreCase)
+    Private Shared ReadOnly DuckDuckGoRedirectPattern As New Regex("[?&]uddg=(?<target>[^&]+)", RegexOptions.IgnoreCase, HtmlRegexTimeout)
 
     ' Page-to-text conversion.
     Private Shared ReadOnly InvisibleBlockPattern As New Regex("<(script|style|noscript|svg|template|head|iframe)\b.*?</\1\s*>",
-                                                               RegexOptions.Singleline Or RegexOptions.IgnoreCase)
-    Private Shared ReadOnly CommentPattern As New Regex("<!--.*?-->", RegexOptions.Singleline)
-    Private Shared ReadOnly PageTitlePattern As New Regex("<title[^>]*>(?<title>.*?)</title>", RegexOptions.Singleline Or RegexOptions.IgnoreCase)
+                                                               RegexOptions.Singleline Or RegexOptions.IgnoreCase, HtmlRegexTimeout)
+    Private Shared ReadOnly CommentPattern As New Regex("<!--.*?-->", RegexOptions.Singleline, HtmlRegexTimeout)
+    Private Shared ReadOnly PageTitlePattern As New Regex("<title[^>]*>(?<title>.*?)</title>",
+                                                          RegexOptions.Singleline Or RegexOptions.IgnoreCase, HtmlRegexTimeout)
     Private Shared ReadOnly LineBreakTagPattern As New Regex("<(br|/p|/div|/h[1-6]|/tr|/section|/article|/header|/footer|/ul|/ol|/table|/blockquote|/pre|hr)\b[^>]*>",
-                                                             RegexOptions.IgnoreCase)
-    Private Shared ReadOnly ListItemTagPattern As New Regex("<li\b[^>]*>", RegexOptions.IgnoreCase)
-    Private Shared ReadOnly AnyTagPattern As New Regex("<[^>]+>")
-    Private Shared ReadOnly SpacesPattern As New Regex("[ \t ]+")
-    Private Shared ReadOnly BlankLinesPattern As New Regex("\n{3,}")
+                                                             RegexOptions.IgnoreCase, HtmlRegexTimeout)
+    Private Shared ReadOnly ListItemTagPattern As New Regex("<li\b[^>]*>", RegexOptions.IgnoreCase, HtmlRegexTimeout)
+    Private Shared ReadOnly AnyTagPattern As New Regex("<[^>]+>", RegexOptions.None, HtmlRegexTimeout)
+    Private Shared ReadOnly SpacesPattern As New Regex("[ \t ]+", RegexOptions.None, HtmlRegexTimeout)
+    Private Shared ReadOnly BlankLinesPattern As New Regex("\n{3,}", RegexOptions.None, HtmlRegexTimeout)
 
 #End Region
 
-    ''' <summary>One shared web client. Redirects are followed by hand so each hop can be safety-checked.</summary>
-    Private Shared ReadOnly sharedHttpClient As HttpClient = CreateHttpClient()
+    ''' <summary>Web client for search providers (follows normal HTTP redirects such as http -> https).</summary>
+    Private Shared ReadOnly searchHttpClient As HttpClient = CreateHttpClient(allowAutoRedirect:=True)
+
+    ''' <summary>Web client for fetching arbitrary pages (redirects are followed by hand so each hop is safety-checked).</summary>
+    Private Shared ReadOnly pageFetchHttpClient As HttpClient = CreateHttpClient(allowAutoRedirect:=False)
 
     ''' <summary>The settings in use (provider, key, limits).</summary>
     Private ReadOnly webSettings As AppSettings
@@ -133,10 +139,10 @@ Public Class WebSearchService
         webSettings = settings
     End Sub
 
-    Private Shared Function CreateHttpClient() As HttpClient
-        ServicePointManager.SecurityProtocol = ServicePointManager.SecurityProtocol Or SecurityProtocolType.Tls12
+    Private Shared Function CreateHttpClient(allowAutoRedirect As Boolean) As HttpClient
         Dim handler As New HttpClientHandler() With {
-            .AllowAutoRedirect = False,
+            .AllowAutoRedirect = allowAutoRedirect,
+            .MaxAutomaticRedirections = MaxRedirects,
             .AutomaticDecompression = DecompressionMethods.GZip Or DecompressionMethods.Deflate
         }
         Dim client As New HttpClient(handler) With {.Timeout = TimeSpan.FromSeconds(RequestTimeoutSeconds)}
@@ -166,7 +172,7 @@ Public Class WebSearchService
     Private Async Function SearchDuckDuckGoAsync(query As String, maxResults As Integer, cancellation As CancellationToken) As Task(Of List(Of WebSearchResult))
         Dim html As String
         Using form As New FormUrlEncodedContent({New KeyValuePair(Of String, String)("q", query)})
-            Using response = Await sharedHttpClient.PostAsync(DuckDuckGoHtmlUrl, form, cancellation)
+            Using response = Await searchHttpClient.PostAsync(DuckDuckGoHtmlUrl, form, cancellation)
                 If Not response.IsSuccessStatusCode Then
                     Throw New InvalidOperationException("DuckDuckGo answered " & CInt(response.StatusCode) & " " & response.ReasonPhrase &
                                                         ". It may be limiting searches - wait a few minutes or switch provider.")
@@ -186,7 +192,7 @@ Public Class WebSearchService
 
             Dim resultUrl = ResolveDuckDuckGoLink(WebUtility.HtmlDecode(hrefMatch.Groups("href").Value))
             ' Skip adverts and anything unusable.
-            If String.IsNullOrEmpty(resultUrl) OrElse resultUrl.Contains("duckduckgo.com/y.js") Then Continue For
+            If String.IsNullOrEmpty(resultUrl) OrElse resultUrl.IndexOf("duckduckgo.com/y.js", StringComparison.OrdinalIgnoreCase) >= 0 Then Continue For
             If results.Any(Function(existing) existing.Url = resultUrl) Then Continue For
 
             ' The snippet sits between this title and the next one.
@@ -202,8 +208,10 @@ Public Class WebSearchService
             If results.Count >= maxResults Then Exit For
         Next
 
-        If results.Count = 0 AndAlso (html.IndexOf("anomaly", StringComparison.OrdinalIgnoreCase) >= 0 OrElse
-                                      html.IndexOf("challenge", StringComparison.OrdinalIgnoreCase) >= 0) Then
+        ' Check DuckDuckGo's actual challenge markup (not bare words, which may appear in the search query itself).
+        If results.Count = 0 AndAlso (html.IndexOf("anomaly-modal", StringComparison.OrdinalIgnoreCase) >= 0 OrElse
+                                      html.IndexOf("anomaly.js", StringComparison.OrdinalIgnoreCase) >= 0 OrElse
+                                      html.IndexOf("cc=botnet", StringComparison.OrdinalIgnoreCase) >= 0) Then
             Throw New InvalidOperationException("DuckDuckGo asked for a robot check (too many searches in a short time). " &
                                                 "Wait a few minutes, or switch to Brave or SearXNG in Web Access settings.")
         End If
@@ -213,8 +221,14 @@ Public Class WebSearchService
     ''' <summary>Turns DuckDuckGo's redirect link into the real address.</summary>
     Private Shared Function ResolveDuckDuckGoLink(link As String) As String
         Dim redirect = DuckDuckGoRedirectPattern.Match(link)
-        If redirect.Success Then Return Uri.UnescapeDataString(redirect.Groups("target").Value)
-        If link.StartsWith("//") Then Return "https:" & link
+        If redirect.Success Then
+            Try
+                Return Uri.UnescapeDataString(redirect.Groups("target").Value)
+            Catch ex As UriFormatException
+                Return redirect.Groups("target").Value
+            End Try
+        End If
+        If link.StartsWith("//", StringComparison.Ordinal) Then Return "https:" & link
         Return link
     End Function
 
@@ -227,13 +241,17 @@ Public Class WebSearchService
         Dim requestUrl = BraveSearchUrl & "?q=" & Uri.EscapeDataString(query) & "&count=" & maxResults
         Using request As New HttpRequestMessage(HttpMethod.Get, requestUrl)
             request.Headers.Accept.ParseAdd("application/json")
-            request.Headers.Add(BraveKeyHeader, webSettings.BraveApiKey.Trim())
-            Using response = Await sharedHttpClient.SendAsync(request, cancellation)
+            Try
+                request.Headers.Add(BraveKeyHeader, webSettings.BraveApiKey.Trim())
+            Catch ex As FormatException
+                Throw New InvalidOperationException("The Brave Search API key contains invalid characters - check it under Advanced Settings > Web Access.")
+            End Try
+            Using response = Await searchHttpClient.SendAsync(request, cancellation)
                 If Not response.IsSuccessStatusCode Then
                     Throw New InvalidOperationException("Brave Search answered " & CInt(response.StatusCode) & " " & response.ReasonPhrase &
                                                         " - check the API key and your plan's limits.")
                 End If
-                Dim root = ParseJsonObject(Await response.Content.ReadAsStringAsync())
+                Dim root = ParseJsonObject(Await response.Content.ReadAsStringAsync(), "Brave Search")
                 Dim webSection = TryCast(GetJsonValue(root, "web"), Dictionary(Of String, Object))
                 Return ReadJsonResults(GetJsonValue(webSection, "results"), "title", "url", "description", maxResults)
             End Using
@@ -246,15 +264,21 @@ Public Class WebSearchService
             Throw New InvalidOperationException("No SearXNG address is set (Advanced Settings > Web Access).")
         End If
 
+        Dim baseUri As Uri = Nothing
+        If Not Uri.TryCreate(webSettings.SearxngUrl.Trim(), UriKind.Absolute, baseUri) OrElse
+           (baseUri.Scheme <> Uri.UriSchemeHttp AndAlso baseUri.Scheme <> Uri.UriSchemeHttps) Then
+            Throw New InvalidOperationException("The SearXNG address '" & webSettings.SearxngUrl & "' must start with http:// or https://.")
+        End If
+
         Dim requestUrl = webSettings.SearxngUrl.Trim().TrimEnd("/"c) & "/search?format=json&q=" & Uri.EscapeDataString(query)
-        Using response = Await sharedHttpClient.GetAsync(requestUrl, cancellation)
+        Using response = Await searchHttpClient.GetAsync(requestUrl, cancellation)
             If response.StatusCode = HttpStatusCode.Forbidden Then
                 Throw New InvalidOperationException("SearXNG refused JSON output. Add 'json' to search > formats in its settings.yml.")
             End If
             If Not response.IsSuccessStatusCode Then
                 Throw New InvalidOperationException("SearXNG answered " & CInt(response.StatusCode) & " " & response.ReasonPhrase & ".")
             End If
-            Dim root = ParseJsonObject(Await response.Content.ReadAsStringAsync())
+            Dim root = ParseJsonObject(Await response.Content.ReadAsStringAsync(), "SearXNG")
             Return ReadJsonResults(GetJsonValue(root, "results"), "title", "url", "content", maxResults)
         End Using
     End Function
@@ -262,7 +286,7 @@ Public Class WebSearchService
     ''' <summary>Text block given to the model for a search.</summary>
     Public Shared Function FormatResults(query As String, results As List(Of WebSearchResult)) As String
         Dim text As New StringBuilder()
-        text.AppendLine("Web search results for """ & query & """ (searched " & DateTime.Now.ToString("yyyy-MM-dd") & "):")
+        text.AppendLine("Web search results for """ & query & """ (searched " & DateTime.Now.ToString("yyyy-MM-dd", Globalization.CultureInfo.InvariantCulture) & "):")
         If results.Count = 0 Then
             text.AppendLine("No results found. Try different or fewer words.")
             Return text.ToString()
@@ -291,44 +315,55 @@ Public Class WebSearchService
     Public Async Function FetchPageTextAsync(address As String, cancellation As CancellationToken) As Task(Of String)
         Dim currentUri = ValidateWebAddress(address)
 
-        For redirectCount = 0 To MaxRedirects
-            Await EnsureAddressIsAllowedAsync(currentUri)
+        ' HttpClient.Timeout only covers response headers when using ResponseHeadersRead, so enforce an
+        ' overall time limit covering both headers and body streaming across all redirect hops.
+        Using timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellation)
+            timeoutSource.CancelAfter(TimeSpan.FromSeconds(RequestTimeoutSeconds))
+            Dim effectiveToken = timeoutSource.Token
 
-            Using response = Await sharedHttpClient.GetAsync(currentUri, HttpCompletionOption.ResponseHeadersRead, cancellation)
-                ' Follow redirects one hop at a time so every destination is checked too.
-                If IsRedirect(response.StatusCode) AndAlso response.Headers.Location IsNot Nothing Then
-                    Dim nextUri = If(response.Headers.Location.IsAbsoluteUri, response.Headers.Location, New Uri(currentUri, response.Headers.Location))
-                    currentUri = ValidateWebAddress(nextUri.ToString())
-                    Continue For
-                End If
+            Try
+                For redirectCount = 0 To MaxRedirects
+                    Await EnsureAddressIsAllowedAsync(currentUri)
 
-                If Not response.IsSuccessStatusCode Then
-                    Throw New InvalidOperationException("The page answered " & CInt(response.StatusCode) & " " & response.ReasonPhrase & ".")
-                End If
+                    Using response = Await pageFetchHttpClient.GetAsync(currentUri, HttpCompletionOption.ResponseHeadersRead, effectiveToken)
+                        ' Follow redirects one hop at a time so every destination is checked too.
+                        If IsRedirect(response.StatusCode) AndAlso response.Headers.Location IsNot Nothing Then
+                            Dim nextUri = If(response.Headers.Location.IsAbsoluteUri, response.Headers.Location, New Uri(currentUri, response.Headers.Location))
+                            currentUri = ValidateWebAddress(nextUri.ToString())
+                            Continue For
+                        End If
 
-                Dim mediaType = If(response.Content.Headers.ContentType Is Nothing, "text/html", response.Content.Headers.ContentType.MediaType)
-                If Not ReadableMediaTypes.Any(Function(readable) String.Equals(readable, mediaType, StringComparison.OrdinalIgnoreCase)) Then
-                    Throw New InvalidOperationException("That address is a '" & mediaType & "' file, which can't be read as text.")
-                End If
+                        If Not response.IsSuccessStatusCode Then
+                            Throw New InvalidOperationException("The page answered " & CInt(response.StatusCode) & " " & response.ReasonPhrase & ".")
+                        End If
 
-                Dim bodyText = Await ReadLimitedTextAsync(response, cancellation)
-                Dim isHtml = mediaType.IndexOf("html", StringComparison.OrdinalIgnoreCase) >= 0
-                Dim pageTitle = If(isHtml, ExtractTitle(bodyText), String.Empty)
-                Dim readableText = If(isHtml, HtmlToText(bodyText), bodyText.Trim())
+                        Dim mediaType = If(response.Content.Headers.ContentType Is Nothing, "text/html", response.Content.Headers.ContentType.MediaType)
+                        If Not ReadableMediaTypes.Any(Function(readable) String.Equals(readable, mediaType, StringComparison.OrdinalIgnoreCase)) Then
+                            Throw New InvalidOperationException("That address is a '" & mediaType & "' file, which can't be read as text.")
+                        End If
 
-                Dim limit = Math.Min(Math.Max(webSettings.WebPageMaxCharacters, MinimumPageCharacters), MaximumPageCharacters)
-                Dim wasCut = readableText.Length > limit
-                If wasCut Then readableText = readableText.Substring(0, limit)
+                        Dim bodyText = Await ReadLimitedTextAsync(response, effectiveToken)
+                        Dim isHtml = mediaType.IndexOf("html", StringComparison.OrdinalIgnoreCase) >= 0
+                        Dim pageTitle = If(isHtml, ExtractTitle(bodyText), String.Empty)
+                        Dim readableText = If(isHtml, HtmlToText(bodyText), bodyText.Trim())
 
-                Dim result As New StringBuilder()
-                If pageTitle.Length > 0 Then result.AppendLine("Title: " & pageTitle)
-                result.AppendLine("URL: " & currentUri.ToString())
-                result.AppendLine()
-                result.AppendLine(readableText)
-                If wasCut Then result.AppendLine().AppendLine("[Page text cut off at " & limit & " characters.]")
-                Return result.ToString()
-            End Using
-        Next
+                        Dim limit = Math.Min(Math.Max(webSettings.WebPageMaxCharacters, MinimumPageCharacters), MaximumPageCharacters)
+                        Dim wasCut = readableText.Length > limit
+                        If wasCut Then readableText = readableText.Substring(0, limit)
+
+                        Dim result As New StringBuilder()
+                        If pageTitle.Length > 0 Then result.AppendLine("Title: " & pageTitle)
+                        result.AppendLine("URL: " & currentUri.ToString())
+                        result.AppendLine()
+                        result.AppendLine(readableText)
+                        If wasCut Then result.AppendLine().AppendLine("[Page text cut off at " & limit & " characters.]")
+                        Return result.ToString()
+                    End Using
+                Next
+            Catch ex As OperationCanceledException When Not cancellation.IsCancellationRequested
+                Throw New TimeoutException("The page took too long to respond (timed out after " & RequestTimeoutSeconds & " seconds).")
+            End Try
+        End Using
 
         Throw New InvalidOperationException("Too many redirects.")
     End Function
@@ -405,9 +440,13 @@ Public Class WebSearchService
         End If
     End Function
 
-    ''' <summary>True for loopback, private, link-local and similar non-internet addresses.</summary>
+    ''' <summary>True for loopback, private, link-local, multicast, broadcast and similar non-internet addresses.</summary>
     Private Shared Function IsPrivateAddress(address As IPAddress) As Boolean
         If IPAddress.IsLoopback(address) Then Return True
+        If address.Equals(IPAddress.Any) OrElse address.Equals(IPAddress.Broadcast) OrElse
+           address.Equals(IPAddress.IPv6Any) OrElse address.Equals(IPAddress.IPv6None) Then
+            Return True
+        End If
 
         If address.IsIPv4MappedToIPv6 Then address = address.MapToIPv4()
 
@@ -415,22 +454,25 @@ Public Class WebSearchService
             Dim octets = address.GetAddressBytes()
             Dim first = octets(0)
             Dim second = octets(1)
-            Dim isThisNetwork = (first = 0)                                    ' 0.0.0.0/8
-            Dim isLoopbackRange = (first = 127)                                ' 127.0.0.0/8
-            Dim isPrivateClassA = (first = 10)                                 ' 10.0.0.0/8
-            Dim isPrivateClassB = (first = 172 AndAlso second >= 16 AndAlso second <= 31)  ' 172.16.0.0/12
-            Dim isPrivateClassC = (first = 192 AndAlso second = 168)           ' 192.168.0.0/16
-            Dim isLinkLocal = (first = 169 AndAlso second = 254)               ' 169.254.0.0/16
-            Dim isCarrierNat = (first = 100 AndAlso second >= 64 AndAlso second <= 127)    ' 100.64.0.0/10
+            Dim isThisNetwork = (first = 0)                                                  ' 0.0.0.0/8
+            Dim isLoopbackRange = (first = 127)                                              ' 127.0.0.0/8
+            Dim isPrivateClassA = (first = 10)                                               ' 10.0.0.0/8
+            Dim isPrivateClassB = (first = 172 AndAlso second >= 16 AndAlso second <= 31)    ' 172.16.0.0/12
+            Dim isPrivateClassC = (first = 192 AndAlso second = 168)                         ' 192.168.0.0/16
+            Dim isLinkLocal = (first = 169 AndAlso second = 254)                             ' 169.254.0.0/16
+            Dim isCarrierNat = (first = 100 AndAlso second >= 64 AndAlso second <= 127)      ' 100.64.0.0/10
+            Dim isBenchmark = (first = 198 AndAlso (second = 18 OrElse second = 19))         ' 198.18.0.0/15
+            Dim isMulticastOrReserved = (first >= 224)                                       ' 224.0.0.0/4 + 240.0.0.0/4
             Return isThisNetwork OrElse isLoopbackRange OrElse isPrivateClassA OrElse isPrivateClassB OrElse
-                   isPrivateClassC OrElse isLinkLocal OrElse isCarrierNat
+                   isPrivateClassC OrElse isLinkLocal OrElse isCarrierNat OrElse isBenchmark OrElse isMulticastOrReserved
         End If
 
         If address.AddressFamily = AddressFamily.InterNetworkV6 Then
-            ' fc00::/7 = "unique local" addresses (the IPv6 version of 192.168.x.x).
+            ' fc00::/7 = "unique local" addresses (the IPv6 version of 192.168.x.x); ff00::/8 = multicast.
             Dim firstByte = address.GetAddressBytes()(0)
             Dim isUniqueLocal = (firstByte And &HFE) = &HFC
-            Return address.IsIPv6LinkLocal OrElse address.IsIPv6SiteLocal OrElse isUniqueLocal
+            Dim isMulticast = (firstByte = &HFF)
+            Return address.IsIPv6LinkLocal OrElse address.IsIPv6SiteLocal OrElse isUniqueLocal OrElse isMulticast
         End If
 
         Return False
@@ -442,45 +484,70 @@ Public Class WebSearchService
 
     ''' <summary>Strips tags and decodes entities in a short HTML fragment (titles, snippets).</summary>
     Private Shared Function CleanHtmlFragment(fragment As String) As String
-        Dim withoutTags = AnyTagPattern.Replace(fragment, String.Empty)
-        Return SpacesPattern.Replace(WebUtility.HtmlDecode(withoutTags), " ").Trim()
+        If String.IsNullOrEmpty(fragment) Then Return String.Empty
+        Try
+            Dim withoutTags = AnyTagPattern.Replace(fragment, String.Empty)
+            Return SpacesPattern.Replace(WebUtility.HtmlDecode(withoutTags), " ").Trim()
+        Catch ex As RegexMatchTimeoutException
+            Return WebUtility.HtmlDecode(fragment).Trim()
+        End Try
     End Function
 
     Private Shared Function ExtractTitle(html As String) As String
-        Dim match = PageTitlePattern.Match(html)
-        Return If(match.Success, CleanHtmlFragment(match.Groups("title").Value), String.Empty)
+        Try
+            Dim match = PageTitlePattern.Match(html)
+            Return If(match.Success, CleanHtmlFragment(match.Groups("title").Value), String.Empty)
+        Catch ex As RegexMatchTimeoutException
+            Return String.Empty
+        End Try
     End Function
 
     ''' <summary>Turns a whole HTML page into readable plain text, keeping paragraph / list breaks.</summary>
     Public Shared Function HtmlToText(html As String) As String
-        Dim text = CommentPattern.Replace(html, String.Empty)
-        text = InvisibleBlockPattern.Replace(text, String.Empty)
-        text = ListItemTagPattern.Replace(text, vbLf & "- ")
-        text = LineBreakTagPattern.Replace(text, vbLf)
-        text = AnyTagPattern.Replace(text, " ")
-        text = WebUtility.HtmlDecode(text)
+        Try
+            Dim text = CommentPattern.Replace(html, String.Empty)
+            text = InvisibleBlockPattern.Replace(text, String.Empty)
+            text = ListItemTagPattern.Replace(text, vbLf & "- ")
+            text = LineBreakTagPattern.Replace(text, vbLf)
+            text = AnyTagPattern.Replace(text, " ")
+            text = WebUtility.HtmlDecode(text)
 
-        ' Tidy every line, then squeeze runs of blank lines down to one.
-        Dim rawLines = text.Replace(vbCr, String.Empty).Split(ControlChars.Lf)
-        Dim tidyLines = rawLines.Select(Function(line) SpacesPattern.Replace(line, " ").Trim())
-        text = String.Join(vbLf, tidyLines)
-        text = BlankLinesPattern.Replace(text, vbLf & vbLf)
-        Return text.Trim()
+            ' Tidy every line, then squeeze runs of blank lines down to one.
+            Dim rawLines = text.Replace(vbCr, String.Empty).Split(ControlChars.Lf)
+            Dim tidyLines = rawLines.Select(Function(line) SpacesPattern.Replace(line, " ").Trim())
+            text = String.Join(vbLf, tidyLines)
+            text = BlankLinesPattern.Replace(text, vbLf & vbLf)
+            Return text.Trim()
+        Catch ex As RegexMatchTimeoutException
+            Throw New InvalidOperationException("The page's HTML was too complex to turn into plain text.")
+        End Try
     End Function
 
 #End Region
 
 #Region "JSON helpers (Brave / SearXNG)"
 
-    Private Shared Function ParseJsonObject(json As String) As Dictionary(Of String, Object)
-        Dim serializer As New JavaScriptSerializer() With {.MaxJsonLength = Integer.MaxValue}
-        Return TryCast(serializer.DeserializeObject(json), Dictionary(Of String, Object))
+    Private Shared Function ParseJsonObject(json As String, providerName As String) As Dictionary(Of String, Object)
+        Try
+            Dim serializer As New JavaScriptSerializer() With {.MaxJsonLength = Integer.MaxValue}
+            Dim parsed = TryCast(serializer.DeserializeObject(json), Dictionary(Of String, Object))
+            If parsed Is Nothing Then
+                Throw New InvalidOperationException(providerName & " didn't return a valid JSON object.")
+            End If
+            Return parsed
+        Catch ex As Exception When TypeOf ex Is ArgumentException OrElse TypeOf ex Is InvalidOperationException
+            Throw New InvalidOperationException(providerName & " didn't return readable JSON (" & ex.Message & ").")
+        End Try
     End Function
 
     Private Shared Function GetJsonValue(container As Dictionary(Of String, Object), key As String) As Object
         If container Is Nothing Then Return Nothing
         Dim value As Object = Nothing
         Return If(container.TryGetValue(key, value), value, Nothing)
+    End Function
+
+    Private Shared Function GetJsonString(container As Dictionary(Of String, Object), key As String) As String
+        Return TryCast(GetJsonValue(container, key), String)
     End Function
 
     ''' <summary>Reads a JSON array of result objects using the given field names.</summary>
@@ -492,12 +559,14 @@ Public Class WebSearchService
 
         For Each item In itemArray
             Dim fields = TryCast(item, Dictionary(Of String, Object))
-            Dim resultUrl = CStr(GetJsonValue(fields, urlKey))
+            Dim resultUrl = GetJsonString(fields, urlKey)
             If String.IsNullOrEmpty(resultUrl) Then Continue For
+            Dim rawTitle = GetJsonString(fields, titleKey)
+            Dim rawSnippet = GetJsonString(fields, snippetKey)
             results.Add(New WebSearchResult With {
-                .Title = CleanHtmlFragment(If(CStr(GetJsonValue(fields, titleKey)), resultUrl)),
+                .Title = CleanHtmlFragment(If(String.IsNullOrEmpty(rawTitle), resultUrl, rawTitle)),
                 .Url = resultUrl,
-                .Snippet = CleanHtmlFragment(If(CStr(GetJsonValue(fields, snippetKey)), String.Empty))
+                .Snippet = CleanHtmlFragment(If(rawSnippet, String.Empty))
             })
             If results.Count >= maxResults Then Exit For
         Next

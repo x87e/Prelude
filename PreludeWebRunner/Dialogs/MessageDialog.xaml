@@ -17,14 +17,17 @@
         Foreground="{DynamicResource TextPrimaryBrush}"
         FontFamily="{StaticResource UiFontFamily}"
         UseLayoutRounding="True">
-    <Border BorderBrush="{DynamicResource ControlHoverBorderBrush}" BorderThickness="{StaticResource ControlBorderThickness}">
+    <Border x:Name="dialog_root" BorderBrush="{DynamicResource ControlHoverBorderBrush}" BorderThickness="{StaticResource ControlBorderThickness}">
         <StackPanel Margin="20,16,20,18">
             <!-- Title (drag the dialog by it) -->
             <TextBlock x:Name="dialog_title" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,10" TextWrapping="Wrap" />
-            <TextBlock x:Name="dialog_message" Style="{StaticResource StatusTextStyle}" Foreground="{DynamicResource TextSecondaryBrush}"
-                       FontSize="{StaticResource SettingFontSize}" />
+            <ScrollViewer MaxHeight="360" VerticalScrollBarVisibility="Auto" Focusable="False">
+                <TextBlock x:Name="dialog_message" Style="{StaticResource StatusTextStyle}" Foreground="{DynamicResource TextSecondaryBrush}"
+                           FontSize="{StaticResource SettingFontSize}" />
+            </ScrollViewer>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
-                <Button x:Name="dialog_secondary_button" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,8,0" IsCancel="True" />
+                <Button x:Name="dialog_cancel_button" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,8,0" Visibility="Collapsed" />
+                <Button x:Name="dialog_secondary_button" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,8,0" />
                 <Button x:Name="dialog_primary_button" Style="{StaticResource PrimaryActionButtonStyle}" IsDefault="True" />
             </StackPanel>
         </StackPanel>

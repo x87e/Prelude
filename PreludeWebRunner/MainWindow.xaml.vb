@@ -8,8 +8,8 @@
 '    MainWindow.Tray.vb (system tray, notifications, closing / exiting).
 '  This file covers:
 '
-'    * Sizes the window proportionally to the screen on start-up (50% of
-'      its width), or restores the remembered position.
+'    * Opens at its minimum width on start-up (just wide enough for every
+'      control), or restores the remembered position and width.
 '    * Windows 11 rounded corners / border colour (the background itself is
 '      always solid - see WindowBackdrop).
 '    * Interface size (the Application page's scale option).
@@ -130,12 +130,12 @@ Class MainWindow
     ''' <summary>Interface size as a multiplier (1.0 = 100%), from the Application page.</summary>
     Private uiScaleFactor As Double = 1.0
 
-    ''' <summary>Every theme available (all built into Prelude - see ThemeManager), and the one in use.</summary>
+    ''' <summary>Every theme available (built into Prelude plus any from app_themes.json - see ThemeManager), and the one in use.</summary>
     Private availableThemes As New List(Of ThemeDefinition)()
     Private activeTheme As New ThemeDefinition With {.Name = ThemeManager.DefaultThemeName}
 
     ''' <summary>
-    ''' Set if app-settings.json couldn't be created at start-up (see CreateAppSettingsFileIfMissing);
+    ''' Set if app_config.json couldn't be created at start-up (see CreateAppSettingsFileIfMissing);
     ''' shown to the user once the window has loaded. Empty when there was no problem.
     ''' </summary>
     Private startupFileProblem As String = String.Empty
@@ -167,7 +167,7 @@ Class MainWindow
 
         ' App settings are needed before the window appears (interface size, remembered width).
         currentAppSettings = AppSettings.LoadOrDefault()
-        ' A new installation (just the .exe) gets its app-settings.json straight away.
+        ' A new installation (just the .exe) gets its app_config.json straight away.
         CreateAppSettingsFileIfMissing()
         ' Colours first, so the window never appears in the wrong theme.
         ApplyThemeFromSettings()
@@ -256,11 +256,11 @@ Class MainWindow
         InitialiseApplicationPage()
         InitialiseTray()
 
-        ' If app-settings.json couldn't be created at start-up, say so now that the window is showing.
+        ' If app_config.json couldn't be created at start-up, say so now that the window is showing.
         ReportStartupFileProblem()
 
-        ' Started by Windows with "Start minimised" + tray: go straight to the tray.
-        If StartedByWindows AndAlso currentAppSettings.StartMinimised AndAlso currentAppSettings.MinimiseToTray Then HideToTray()
+        ' Started by Windows with "Start minimised" + tray: go straight to the tray (without showing a notification at every sign-in).
+        If StartedByWindows AndAlso currentAppSettings.StartMinimised AndAlso currentAppSettings.MinimiseToTray Then HideToTray(suppressTip:=True)
 
         ' A llama-server left over from an older Prelude version (before models were always unloaded) would hold the port.
         StopLeftoverServers()
@@ -270,7 +270,7 @@ Class MainWindow
     End Sub
 
     ''' <summary>
-    ''' Creates app-settings.json with the default settings if it isn't next to the .exe yet (a new
+    ''' Creates app_config.json with the default settings if it isn't next to the .exe yet (a new
     ''' installation, or the file was deleted), so Prelude's folder always holds its settings file.
     ''' A failure is only noted here; ReportStartupFileProblem shows it once the window is on screen
     ''' (a message box shown before the main window exists would end the app when closed).
@@ -288,7 +288,7 @@ Class MainWindow
     End Sub
 
     ''' <summary>
-    ''' Tells the user (Server Log and a message) if app-settings.json couldn't be created at start-up,
+    ''' Tells the user (Server Log and a message) if app_config.json couldn't be created at start-up,
     ''' so they know why their settings won't be kept. Does nothing when everything was fine.
     ''' </summary>
     Private Sub ReportStartupFileProblem()
@@ -377,18 +377,35 @@ Class MainWindow
     Private Sub SaveWindowPlacement()
         If compactWindowHeight <= 0 Then Return
 
-        ' While minimised, Left/Top describe the minimised state - RestoreBounds has the normal position.
-        Dim normalLeft = If(WindowState = WindowState.Normal, Left, RestoreBounds.Left)
-        Dim normalTop = If(WindowState = WindowState.Normal, Top, RestoreBounds.Top)
-
-        ' While maximised, remember the size and position from before maximising.
-        currentAppSettings.WindowLeft = If(isMaximisedToScreen, leftBeforeMaximise, normalLeft)
-        currentAppSettings.WindowWidth = If(isMaximisedToScreen, widthBeforeMaximise, ActualWidth)
-        ' If the window was nudged up to fit the expanded panel, remember where the compact window was.
-        currentAppSettings.WindowTop = If(isMaximisedToScreen, topBeforeMaximise + expandShiftBeforeMaximise, normalTop + expandShiftDistance)
-        currentAppSettings.HasSavedWindowPosition = True
-        currentAppSettings.WindowLayoutVersion = AppSettings.CurrentWindowLayoutVersion
         currentAppSettings.LastSectionName = GetSelectedSectionName()
+
+        If isMaximisedToScreen Then
+            currentAppSettings.WindowLeft = leftBeforeMaximise
+            currentAppSettings.WindowWidth = widthBeforeMaximise
+            currentAppSettings.WindowTop = topBeforeMaximise + expandShiftBeforeMaximise
+            currentAppSettings.HasSavedWindowPosition = True
+            currentAppSettings.WindowLayoutVersion = AppSettings.CurrentWindowLayoutVersion
+        ElseIf WindowState = WindowState.Normal Then
+            currentAppSettings.WindowLeft = Left
+            currentAppSettings.WindowWidth = ActualWidth
+            ' If the window was nudged up to fit the expanded panel, remember where the compact window was.
+            currentAppSettings.WindowTop = Top + expandShiftDistance
+            currentAppSettings.HasSavedWindowPosition = True
+            currentAppSettings.WindowLayoutVersion = AppSettings.CurrentWindowLayoutVersion
+        ElseIf Not RestoreBounds.IsEmpty AndAlso
+               Not Double.IsInfinity(RestoreBounds.Left) AndAlso Not Double.IsNaN(RestoreBounds.Left) AndAlso
+               Not Double.IsInfinity(RestoreBounds.Top) AndAlso Not Double.IsNaN(RestoreBounds.Top) AndAlso
+               RestoreBounds.Width > 0 Then
+            ' Minimised after having been shown normally: RestoreBounds holds the normal position and width.
+            currentAppSettings.WindowLeft = RestoreBounds.Left
+            currentAppSettings.WindowWidth = RestoreBounds.Width
+            currentAppSettings.WindowTop = RestoreBounds.Top + expandShiftDistance
+            currentAppSettings.HasSavedWindowPosition = True
+            currentAppSettings.WindowLayoutVersion = AppSettings.CurrentWindowLayoutVersion
+        End If
+        ' (If started straight into the tray minimised and exited without ever opening, RestoreBounds is
+        '  Empty/-Infinity; any previously saved position is left untouched.)
+
         SaveAppSettings()
     End Sub
 
@@ -476,6 +493,7 @@ Class MainWindow
     ''' </summary>
     Private Sub ApplyUiScaleTransform()
         uiScaleFactor = ApplicationOptions.NormaliseUiScale(currentAppSettings.UiScalePercent) / CDbl(ApplicationOptions.DefaultUiScalePercent)
+        ThemeManager.ActiveUiScaleFactor = uiScaleFactor
         window_layout.LayoutTransform = If(uiScaleFactor = 1.0, Transform.Identity, New ScaleTransform(uiScaleFactor, uiScaleFactor))
 
         MinWidth = GetUnscaledMinimumWindowWidth() * uiScaleFactor
@@ -513,21 +531,32 @@ Class MainWindow
         SetPanelSlideInstantly(If(isAdvancedPanelExpanded, 0.0, GetPanelHiddenOffset()))
     End Sub
 
+    Private lastLoggedThemeProblemsSignature As String = String.Empty
+
     ''' <summary>
     ''' Applies the chosen colour theme: re-colours every control (the solid window background too, as
-    ''' it is a DynamicResource), swaps the logo, and on Windows 11 matches the border to a light or
-    ''' dark theme. Instant - no restart needed.
-    ''' Any problems in the theme files are listed in the Server Log.
+    ''' it is a DynamicResource), swaps the logo, updates the tray menu colours, and on Windows 11 matches
+    ''' the border to a light or dark theme. Instant - no restart needed.
+    ''' Any problems in the theme files are listed in the Server Log whenever they change.
     ''' </summary>
-    Private Sub ApplyThemeFromSettings()
-        availableThemes = ThemeManager.LoadThemes()
+    Private Sub ApplyThemeFromSettings(Optional forceReload As Boolean = False)
+        availableThemes = ThemeManager.LoadThemes(forceReload)
         activeTheme = ThemeManager.FindTheme(availableThemes, currentAppSettings.ThemeName)
         ThemeManager.Apply(activeTheme, Application.Current.Resources)
         app_logo.Source = ThemeManager.GetLogoSource(activeTheme)
+        ApplyTrayMenuTheme(activeTheme.IsLightMode)
 
         ' Windows 11 border colour (needs the window's handle, which exists only after SourceInitialized).
         If New WindowInteropHelper(Me).Handle <> IntPtr.Zero Then WindowBackdrop.ApplyWindows11Frame(Me, useDarkMode:=Not activeTheme.IsLightMode)
 
+        LogThemeLoadProblemsIfChanged()
+    End Sub
+
+    ''' <summary>Writes any new theme load warnings to the Server Log without repeating identical ones.</summary>
+    Private Sub LogThemeLoadProblemsIfChanged()
+        Dim signature = String.Join(Environment.NewLine, ThemeManager.LastLoadProblems)
+        If String.Equals(signature, lastLoggedThemeProblemsSignature, StringComparison.Ordinal) Then Return
+        lastLoggedThemeProblemsSignature = signature
         For Each problem In ThemeManager.LastLoadProblems
             AppendServerLog("[Prelude] " & problem)
         Next
@@ -598,9 +627,7 @@ Class MainWindow
         NativeMethods.SetWindowPos(windowHandle, IntPtr.Zero, workAreaPixels.Left, workAreaPixels.Top,
                                    workAreaPixels.Right - workAreaPixels.Left, workAreaPixels.Bottom - workAreaPixels.Top,
                                    NativeMethods.SWP_NOZORDER Or NativeMethods.SWP_NOACTIVATE)
-        ' Keep WPF's own properties in agreement with the real window (no visible effect).
-        Left = workArea.Left
-        Top = workArea.Top
+        ' SetWindowPos updates Left/Top accurately across mixed-DPI monitors; lock Width/Height in WPF units.
         Width = workArea.Width
         LockWindowHeight(workArea.Height)
 
@@ -624,21 +651,25 @@ Class MainWindow
         Dim restoreExpanded = wasExpandedBeforeMaximise AndAlso Not collapseAdvancedSettings
         Dim restoredBounds = boundsBeforeMaximise
         Dim restoredTop = topBeforeMaximise
+        Dim restoredWidth = Math.Max(widthBeforeMaximise, MinWidth)
         Dim restoredHeight As Double
 
         If restoreExpanded = wasExpandedBeforeMaximise Then
-            ' Exactly as before.
+            ' Same expanded / compact state as before (re-using current compactWindowHeight in case Interface size changed while maximised).
             expandShiftDistance = expandShiftBeforeMaximise
             restoredHeight = If(restoreExpanded, GetExpandedWindowHeight(), compactWindowHeight)
         Else
             ' It was expanded before, but should now be compact: drop back to where the compact window was.
             Dim dpi = VisualTreeHelper.GetDpi(Me)
             restoredBounds.Top += CInt(Math.Round(expandShiftBeforeMaximise * dpi.DpiScaleY))
-            restoredBounds.Bottom = restoredBounds.Top + CInt(Math.Round(compactWindowHeight * dpi.DpiScaleY))
             restoredTop = topBeforeMaximise + expandShiftBeforeMaximise
             expandShiftDistance = 0
             restoredHeight = compactWindowHeight
         End If
+
+        Dim currentDpi = VisualTreeHelper.GetDpi(Me)
+        restoredBounds.Right = restoredBounds.Left + CInt(Math.Round(restoredWidth * currentDpi.DpiScaleX))
+        restoredBounds.Bottom = restoredBounds.Top + CInt(Math.Round(restoredHeight * currentDpi.DpiScaleY))
 
         ' Advanced Settings open or closed to match.
         panelSlideRequestNumber += 1
@@ -655,10 +686,11 @@ Class MainWindow
             NativeMethods.SetWindowPos(windowHandle, IntPtr.Zero, restoredBounds.Left, restoredBounds.Top,
                                        restoredBounds.Right - restoredBounds.Left, restoredBounds.Bottom - restoredBounds.Top,
                                        NativeMethods.SWP_NOZORDER Or NativeMethods.SWP_NOACTIVATE)
+        Else
+            Left = leftBeforeMaximise
+            Top = restoredTop
         End If
-        Left = leftBeforeMaximise
-        Top = restoredTop
-        Width = widthBeforeMaximise
+        Width = restoredWidth
         LockWindowHeight(restoredHeight)
 
         SizeAdvancedSettingsPanel()
@@ -686,7 +718,7 @@ Class MainWindow
 
 #End Region
 
-#Region "Toolbar buttons (placeholders - functionality comes later)"
+#Region "Toolbar buttons (handled in partial files)"
 
     ' Run / Stop and the model-chat button are in MainWindow.Server.vb.
 
@@ -928,9 +960,18 @@ Class MainWindow
             Return SystemParameters.WorkArea
         End If
 
-        ' Windows reports physical pixels; divide by this window's DPI scale to get WPF units.
-        Dim dpi = VisualTreeHelper.GetDpi(Me)
+        ' Windows reports physical pixels; convert through WPF's presentation transform so mixed-DPI
+        ' multi-monitor setups map to the exact same virtual coordinates WPF uses for Left / Top.
         Dim work = info.WorkArea
+        Dim source = PresentationSource.FromVisual(Me)
+        If source IsNot Nothing AndAlso source.CompositionTarget IsNot Nothing Then
+            Dim transform = source.CompositionTarget.TransformFromDevice
+            Dim topLeft = transform.Transform(New Point(work.Left, work.Top))
+            Dim bottomRight = transform.Transform(New Point(work.Right, work.Bottom))
+            Return New Rect(topLeft, bottomRight)
+        End If
+
+        Dim dpi = VisualTreeHelper.GetDpi(Me)
         Return New Rect(work.Left / dpi.DpiScaleX,
                         work.Top / dpi.DpiScaleY,
                         (work.Right - work.Left) / dpi.DpiScaleX,

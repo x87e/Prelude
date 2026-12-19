@@ -135,6 +135,13 @@ Public NotInheritable Class ModelProfileStore
                    "It hasn't been changed - if you save a profile now it will be kept as model-profiles.broken-....json."
         End If
 
+        If profilesFile.FormatVersion > ModelProfilesFile.CurrentFormatVersion Then
+            fileMustBeKeptAside = True
+            Return "model-profiles.json was created by a newer version of Prelude (format " &
+                   profilesFile.FormatVersion.ToString(CultureInfo.InvariantCulture) & "), so no profiles are shown. " &
+                   "It hasn't been changed - if you save a profile now it will be kept as model-profiles.broken-....json."
+        End If
+
         Dim unreadableEntryCount = 0
         For Each profile In profilesFile.Profiles
             If profile Is Nothing OrElse Not profile.IsValidProfile() Then
@@ -217,16 +224,39 @@ Public NotInheritable Class ModelProfileStore
     ''' <summary>
     ''' Saves a profile into model-profiles.json (creating the file if this is the first profile).
     ''' A profile that is already saved (same StoreId) is replaced; any other is added.
-    ''' Throws IOException / UnauthorizedAccessException if the file can't be written - nothing is
-    ''' changed in that case.
+    ''' If profile.AutoUseForModelFile is set, any other profile using that model has its auto-use cleared
+    ''' in the same atomic file write (its name is returned in takenOverFromName, or Nothing if none).
+    ''' Throws IOException / UnauthorizedAccessException if the file can't be written - nothing in memory
+    ''' or on disk is changed in that case.
     ''' </summary>
-    Public Shared Sub Save(profile As ModelProfile)
+    Public Shared Sub Save(profile As ModelProfile, Optional ByRef takenOverFromName As String = Nothing)
+        takenOverFromName = Nothing
+        profile.Name = ModelProfile.CleanName(profile.Name)
         profile.Kind = ModelProfile.FileKind
         profile.FormatVersion = ModelProfile.CurrentFormatVersion
         profile.SavedAt = DateTime.Now.ToString(ModelProfile.SavedAtFormat, CultureInfo.InvariantCulture)
 
-        ' Work on a copy of the list, so a failed write leaves things as they were.
-        Dim updatedProfiles = savedProfiles.Where(Function(savedProfile) savedProfile.StoreId <> profile.StoreId).ToList()
+        ' Build a clean copy of the list without mutating existing objects in place before the disk write succeeds.
+        Dim updatedProfiles As New List(Of ModelProfile)(savedProfiles.Count + 1)
+        For Each savedProfile In savedProfiles
+            If savedProfile.StoreId = profile.StoreId Then Continue For
+
+            If Not String.IsNullOrEmpty(profile.AutoUseForModelFile) AndAlso
+               savedProfile.IsAutoUsedFor(profile.AutoUseForModelFile) Then
+                takenOverFromName = savedProfile.Name
+                updatedProfiles.Add( New ModelProfile With {
+                    .StoreId = savedProfile.StoreId,
+                    .Kind = ModelProfile.FileKind,
+                    .FormatVersion = ModelProfile.CurrentFormatVersion,
+                    .Name = savedProfile.Name,
+                    .AutoUseForModelFile = Nothing,
+                    .SavedAt = savedProfile.SavedAt,
+                    .Settings = savedProfile.Settings.CreateCopy()
+                })
+            Else
+                updatedProfiles.Add(savedProfile)
+            End If
+        Next
         updatedProfiles.Add(profile)
 
         WriteProfilesFile(updatedProfiles)
@@ -266,19 +296,38 @@ Public NotInheritable Class ModelProfileStore
     ''' swaps it in, so a crash mid-save can't leave a damaged file behind.
     ''' </summary>
     Private Shared Sub WriteProfilesFile(profiles As List(Of ModelProfile))
+        Dim keptAsideName As String = Nothing
+        Dim keptAsidePath As String = Nothing
+
         If fileMustBeKeptAside AndAlso File.Exists(AppPaths.ModelProfilesFile) Then
-            Dim keptAsideName = String.Format(CultureInfo.InvariantCulture, BrokenFileNameFormat, DateTime.Now.ToString(BrokenFileTimeFormat, CultureInfo.InvariantCulture))
-            File.Move(AppPaths.ModelProfilesFile, Path.Combine(AppPaths.ApplicationFolder, keptAsideName))
-            saveNote = "The unreadable model-profiles.json was kept as " & keptAsideName & "."
+            keptAsideName = String.Format(CultureInfo.InvariantCulture, BrokenFileNameFormat, DateTime.Now.ToString(BrokenFileTimeFormat, CultureInfo.InvariantCulture))
+            keptAsidePath = Path.Combine(AppPaths.ApplicationFolder, keptAsideName)
+            File.Move(AppPaths.ModelProfilesFile, keptAsidePath)
         End If
-        fileMustBeKeptAside = False
 
         Dim profilesFile As New ModelProfilesFile With {
             .Kind = ModelProfilesFile.FileKind,
             .FormatVersion = ModelProfilesFile.CurrentFormatVersion,
             .Profiles = SortedByName(profiles)
         }
-        JsonFile.Save(AppPaths.ModelProfilesFile, profilesFile)
+
+        Try
+            JsonFile.Save(AppPaths.ModelProfilesFile, profilesFile)
+        Catch
+            ' If the new file couldn't be written, put the kept-aside file back so nothing changes.
+            If keptAsidePath IsNot Nothing AndAlso File.Exists(keptAsidePath) AndAlso Not File.Exists(AppPaths.ModelProfilesFile) Then
+                Try
+                    File.Move(keptAsidePath, AppPaths.ModelProfilesFile)
+                Catch restoreError As Exception
+                End Try
+            End If
+            Throw
+        End Try
+
+        If keptAsideName IsNot Nothing Then
+            saveNote = "The unreadable model-profiles.json was kept as " & keptAsideName & "."
+        End If
+        fileMustBeKeptAside = False
     End Sub
 
 #End Region
@@ -287,15 +336,20 @@ Public NotInheritable Class ModelProfileStore
 
     ''' <summary>
     ''' A name not used by any of the given profiles: the name itself if it is free, otherwise
-    ''' "name (2)", "name (3)" and so on. Used when an imported profile's name is already taken.
+    ''' "name (2)", "name (3)" and so on (kept within ModelProfile.MaximumNameLength so reloading
+    ''' never truncates the number off). Used when an imported profile's name is already taken.
     ''' </summary>
     Public Shared Function GetFreeName(wantedName As String, existingProfiles As IEnumerable(Of ModelProfile)) As String
+        Dim cleanBase = ModelProfile.CleanName(wantedName)
         Dim isTaken = Function(candidateName As String) existingProfiles.Any(Function(profile) String.Equals(profile.Name, candidateName, StringComparison.CurrentCultureIgnoreCase))
-        If Not isTaken(wantedName) Then Return wantedName
+        If Not isTaken(cleanBase) Then Return cleanBase
         Dim copyNumber = 2
         Dim candidate As String
         Do
-            candidate = wantedName & " (" & copyNumber.ToString(CultureInfo.InvariantCulture) & ")"
+            Dim suffix = " (" & copyNumber.ToString(CultureInfo.InvariantCulture) & ")"
+            Dim maxBaseLength = Math.Max(1, ModelProfile.MaximumNameLength - suffix.Length)
+            Dim trimmedBase = If(cleanBase.Length > maxBaseLength, cleanBase.Substring(0, maxBaseLength).TrimEnd(), cleanBase)
+            candidate = trimmedBase & suffix
             copyNumber += 1
         Loop While isTaken(candidate)
         Return candidate

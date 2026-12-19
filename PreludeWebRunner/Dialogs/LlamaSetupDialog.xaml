@@ -21,7 +21,7 @@
         Foreground="{DynamicResource TextPrimaryBrush}"
         FontFamily="{StaticResource UiFontFamily}"
         UseLayoutRounding="True">
-    <Border BorderBrush="{DynamicResource ControlHoverBorderBrush}" BorderThickness="{StaticResource ControlBorderThickness}">
+    <Border x:Name="setup_root" BorderBrush="{DynamicResource ControlHoverBorderBrush}" BorderThickness="{StaticResource ControlBorderThickness}">
         <StackPanel Margin="22,18,22,20">
             <TextBlock Text="llama.cpp is needed to run models" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,10" />
             <TextBlock x:Name="setup_explanation" Style="{StaticResource StatusTextStyle}"

@@ -4,7 +4,7 @@
 '  The fixed choices offered by the dropdowns on the Application page.
 '
 '  Each choice has:
-'    Id          - the value saved in app-settings.json (never shown, never translated)
+'    Id          - the value saved in app_config.json (never shown, never translated)
 '    DisplayName - the text shown in the dropdown
 '
 '  The dropdowns use DisplayMemberPath="DisplayName" and
@@ -19,7 +19,7 @@ Public Class SettingChoice
         DisplayName = choiceDisplayName
     End Sub
 
-    ''' <summary>Value saved in app-settings.json.</summary>
+    ''' <summary>Value saved in app_config.json.</summary>
     Public ReadOnly Property Id As String
 
     ''' <summary>Text shown in the dropdown.</summary>
@@ -98,7 +98,7 @@ Public NotInheritable Class ApplicationOptions
     Private Shared ReadOnly UiScalePercents As Integer() = {80, 90, 100, 110, 125, 150}
 
     Public Shared ReadOnly UiScaleChoices As List(Of SettingChoice) =
-        UiScalePercents.Select(Function(percent) New SettingChoice(percent.ToString(), percent & "%" & If(percent = DefaultUiScalePercent, " (normal)", String.Empty))).ToList()
+        UiScalePercents.Select(Function(percent) New SettingChoice(percent.ToString(Globalization.CultureInfo.InvariantCulture), percent & "%" & If(percent = DefaultUiScalePercent, " (normal)", String.Empty))).ToList()
 
     ''' <summary>Makes sure a saved size is one of the offered ones (anything else becomes 100%).</summary>
     Public Shared Function NormaliseUiScale(percent As Integer) As Integer

@@ -33,11 +33,11 @@ Public NotInheritable Class InputRestriction
     Private Sub New()
     End Sub
 
-    ''' <summary>Characters allowed in each mode (as a regular expression for the whole text).</summary>
-    Private Const NumberListPattern As String = "^[0-9.,]*$"
-    Private Const HostAddressPattern As String = "^[A-Za-z0-9.\-:]*$"
+    ''' <summary>Characters allowed in each mode (as a regular expression for the whole text; \z = true end of text, even after a newline).</summary>
+    Private Const NumberListPattern As String = "^[0-9.,]*\z"
+    Private Const HostAddressPattern As String = "^[A-Za-z0-9.\-:]*\z"
     ''' <summary>Printable ASCII from "!" to "~" (no spaces or accented characters, which some apps send badly).</summary>
-    Private Const PasswordPattern As String = "^[\x21-\x7E]*$"
+    Private Const PasswordPattern As String = "^[\x21-\x7E]*\z"
 
 #Region "Attached property"
 
@@ -85,15 +85,26 @@ Public NotInheritable Class InputRestriction
         If e.Key = Key.Space Then e.Handled = True
     End Sub
 
-    ''' <summary>Cancels pastes containing characters that aren't allowed.</summary>
+    ''' <summary>Cancels pastes containing characters that aren't allowed, and strips outer spaces/newlines.</summary>
     Private Shared Sub OnPasting(sender As Object, e As DataObjectPastingEventArgs)
         Dim textInput = DirectCast(sender, TextBox)
         If Not e.DataObject.GetDataPresent(DataFormats.UnicodeText) Then
             e.CancelCommand()
             Return
         End If
-        Dim pastedText = CStr(e.DataObject.GetData(DataFormats.UnicodeText)).Trim()
-        If Not IsAllowed(textInput, GetTextAfterInsert(textInput, pastedText)) Then e.CancelCommand()
+        Dim rawText = TryCast(e.DataObject.GetData(DataFormats.UnicodeText), String)
+        If rawText Is Nothing Then
+            e.CancelCommand()
+            Return
+        End If
+        Dim pastedText = rawText.Trim()
+        If Not IsAllowed(textInput, GetTextAfterInsert(textInput, pastedText)) Then
+            e.CancelCommand()
+            Return
+        End If
+        If Not String.Equals(rawText, pastedText, StringComparison.Ordinal) Then
+            e.DataObject = New DataObject(DataFormats.UnicodeText, pastedText)
+        End If
     End Sub
 
 #End Region

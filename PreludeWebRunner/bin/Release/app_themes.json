@@ -1,0 +1,174 @@
+// ===========================================================================
+//  Prelude Custom Themes (app_themes.json)
+// ===========================================================================
+//
+//  HOW TO USE THIS FILE
+//  --------------------
+//  1. Edit the "Custom" theme below, or add more theme objects inside the
+//     "themes" array (for example, "YellowTheme" - see the commented example
+//     at the bottom of this file).
+//  2. Save this file, then open Prelude's Theme dropdown (Application >
+//     Appearance > Theme) or select your theme - Prelude reloads this file
+//     and applies your changes straight away without a restart.
+//  3. On future start-ups, Prelude automatically adds every theme in this
+//     file to the Theme menu (and selects it if it was active on last run).
+//
+//  THEME OPTIONS
+//  -------------
+//    "name"    : Name shown in the Theme dropdown (must not match a built-in
+//                theme name: Dark, Light, Prelude, Cyber Magenta, Electric Cyan, Amber).
+//    "basedOn" : Optional base theme to inherit unset colours from
+//                ("Dark", "Light", "Prelude", "Cyber Magenta", "Electric Cyan", "Amber").
+//    "mode"    : "dark" or "light" (controls Windows 11 window border and tray menu).
+//    "logo"    : Built-in llama logo colour: "grey", "olive", "darkgrey", "magenta", "cyan".
+//    "colors"  : Colour overrides. Leave a value as "" (empty) to keep the basedOn colour.
+//
+//  COLOUR FORMATS
+//  --------------
+//    #RGB        e.g. "#F80"
+//    #RRGGBB     e.g. "#FFB454"
+//    #AARRGGBB   e.g. "#29FFB454" (AA = opacity: 00 transparent .. FF solid)
+//    Named       e.g. "white", "gold", "orange", "deepskyblue"
+//
+//  ELEMENT / CONTROL QUICK GUIDE
+//  -----------------------------
+//    Window & title bar   : TitleBarTint, MainPanelTint, FallbackWindowBackground,
+//                           WindowOutline, CaptionButtonHover/Pressed, CaptionCloseHover/Pressed
+//    Headings & text      : PageTitle, SettingLabel, TextPrimary, TextSecondary,
+//                           TextDescription, TextMuted, IconForeground, LogText
+//    Run / Stop button    : RunButtonBackground/HoverBackground/PressedBackground,
+//                           RunButtonBorder/HoverBorder, RunButtonForeground, RunButtonIcon
+//    Web / Broadcast on   : ToggleActiveBackground/HoverBackground,
+//                           ToggleActiveBorder, ToggleActiveForeground
+//    Buttons & inputs     : ControlBackground/HoverBackground/PressedBackground,
+//                           ControlBorder/HoverBorder, TextInputFocusBorder, TextSelection, FocusRing
+//    Dropdowns            : DropDownBackground, DropDownItemHover, DropDownItemSelected
+//    Advanced Settings    : AdvancedSettingsBackground/HoverBackground/PressedBackground, ToolbarSeparator
+//    Navigation rail      : NavRailBackground, NavRailBorder, NavRailDismissLayer,
+//                           NavItemHover, NavItemSelected, NavItemIndicator
+//    Settings cards       : SettingsGroupBackground, SettingsGroupBorder
+//    Switches & segments  : ToggleOffTrack, ToggleOffKnob, ToggleOnTrack, ToggleOnKnob, SegmentSelected
+//    Scrollbars & progress: ScrollThumb, ScrollThumbHover, ProgressTrack, ProgressFill
+//    Dialogs              : DialogBackground
+//
+//  Note: // line comments, /* block comments */ and trailing commas are allowed.
+// ===========================================================================
+{
+  "themes": [
+    {
+      "name": "Custom",
+      "basedOn": "Dark",
+      "mode": "dark",
+      "logo": "grey",
+      "colors": {
+        // --- Window & title bar ---
+        "TitleBarTint": "",                      // Top title bar background (Dark: #59000000)
+        "MainPanelTint": "",                     // Main window body background (Dark: #8C000000)
+        "FallbackWindowBackground": "",          // Base solid window colour behind tints (Dark: #FF111111)
+        "WindowOutline": "",                     // Outer window border on Windows 10 (Dark: #FF2A2A2A)
+        "CaptionButtonHover": "",                // Minimise / maximise button hover fill (Dark: #26FFFFFF)
+        "CaptionButtonPressed": "",              // Minimise / maximise button pressed fill (Dark: #14FFFFFF)
+        "CaptionCloseHover": "",                 // Close (X) button hover fill (Dark: #FFC42B1C)
+        "CaptionClosePressed": "",               // Close (X) button pressed fill (Dark: #FF9E2418)
+
+        // --- Text, headings & icons ---
+        "PageTitle": "",                         // Settings page title headings (Dark: #FFE2E2E2)
+        "SettingLabel": "",                      // Individual setting row titles (Dark: #FFE2E2E2)
+        "TextPrimary": "",                       // Primary body & control text (Dark: #FFE2E2E2)
+        "TextSecondary": "",                     // Secondary labels & subtle captions (Dark: #FFA8A8A8)
+        "TextDescription": "",                   // Explanatory descriptions under settings (Dark: #FF8A8A8A)
+        "TextMuted": "",                         // Muted/placeholder/disabled text (Dark: #FF6A6A6A)
+        "IconForeground": "",                    // Toolbar, rail & title-bar icons (Dark: #FFC8C8C8)
+        "LogText": "",                           // Server Log console output text (Dark: #FFA8A8A8)
+
+        // --- Buttons & input controls ---
+        "ControlBackground": "",                 // Standard buttons, text boxes & dropdowns (Dark: #E6161616)
+        "ControlHoverBackground": "",            // Hovered buttons & controls (Dark: #F0222222)
+        "ControlPressedBackground": "",          // Pressed buttons & controls (Dark: #F0101010)
+        "ControlBorder": "",                     // Standard control outline (Dark: #FF2A2A2A)
+        "ControlHoverBorder": "",                // Hovered control outline (Dark: #FF3A3A3A)
+        "FocusRing": "",                         // Keyboard focus outline (Dark: #FF8C8C8C)
+        "TextInputFocusBorder": "",              // Focused text / number input border (Dark: #FF6A6A6A)
+        "TextSelection": "",                     // Highlighted text selection background (Dark: #FF5A5A5A)
+
+        // --- Run / Stop button ---
+        "RunButtonBackground": "",               // Run / Stop button resting fill (Dark: #F0242424)
+        "RunButtonHoverBackground": "",          // Run / Stop button hover fill (Dark: #F02E2E2E)
+        "RunButtonPressedBackground": "",        // Run / Stop button pressed fill (Dark: #F01A1A1A)
+        "RunButtonBorder": "",                   // Run / Stop button resting border (Dark: #FF363636)
+        "RunButtonHoverBorder": "",              // Run / Stop button hover border (Dark: #FF363636)
+        "RunButtonForeground": "",               // Run / Stop button label text (Dark: #FFE2E2E2)
+        "RunButtonIcon": "",                     // Run / Stop play & stop icon (Dark: #FFE2E2E2)
+
+        // --- Active toolbar toggles (Web Access / Broadcast when switched on) ---
+        "ToggleActiveBackground": "",            // Active toolbar toggle fill (Dark: #F0383838)
+        "ToggleActiveHoverBackground": "",       // Active toolbar toggle hover fill (Dark: #F0434343)
+        "ToggleActiveBorder": "",                // Active toolbar toggle border (Dark: #FF8A8A8A)
+        "ToggleActiveForeground": "",            // Active toolbar toggle text & icon (Dark: #FFFFFFFF)
+
+        // --- Advanced Settings bar & toolbar divider ---
+        "AdvancedSettingsBackground": "",        // Advanced Settings bar resting fill (Dark: #D9141414)
+        "AdvancedSettingsHoverBackground": "",   // Advanced Settings bar hover fill (Dark: #E61C1C1C)
+        "AdvancedSettingsPressedBackground": "", // Advanced Settings bar pressed fill (Dark: #E60F0F0F)
+        "ToolbarSeparator": "",                  // Thin vertical divider on the toolbar (Dark: #FF2E2E2E)
+
+        // --- Dropdown menus ---
+        "DropDownBackground": "",                // Open dropdown popup background (Dark: #FF151515)
+        "DropDownItemHover": "",                 // Hovered dropdown item background (Dark: #FF222222)
+        "DropDownItemSelected": "",              // Selected dropdown item background (Dark: #FF2C2C2C)
+
+        // --- Navigation rail (left sidebar in Advanced Settings) ---
+        "NavRailBackground": "",                 // Navigation rail background (Dark: #F2141414)
+        "NavRailBorder": "",                     // Navigation rail divider border (Dark: #FF2A2A2A)
+        "NavItemHover": "",                      // Hovered rail item background (Dark: #1AFFFFFF)
+        "NavItemSelected": "",                   // Active rail item background (Dark: #26FFFFFF)
+        "NavItemIndicator": "",                  // Active rail item vertical accent pill (Dark: #FFCFCFCF)
+        "NavRailDismissLayer": "",               // Dimmed overlay behind expanded rail (Dark: #33000000)
+
+        // --- Settings group cards ---
+        "SettingsGroupBackground": "",           // Settings group card background (Dark: #B3121212)
+        "SettingsGroupBorder": "",               // Settings group card border (Dark: #FF262626)
+
+        // --- Toggle switches & segmented buttons ---
+        "ToggleOffTrack": "",                    // Toggle switch track when Off (Dark: #FF1C1C1C)
+        "ToggleOffKnob": "",                     // Toggle switch knob when Off (Dark: #FF9A9A9A)
+        "ToggleOnTrack": "",                     // Toggle switch track when On (Dark: #FFD6D6D6)
+        "ToggleOnKnob": "",                      // Toggle switch knob when On (Dark: #FF111111)
+        "SegmentSelected": "",                   // Selected option in segmented controls (Dark: #FF2E2E2E)
+
+        // --- Scrollbars, progress bar & dialogs ---
+        "ScrollThumb": "",                       // Scrollbar thumb resting colour (Dark: #FF3A3A3A)
+        "ScrollThumbHover": "",                  // Scrollbar thumb hover colour (Dark: #FF555555)
+        "ProgressTrack": "",                     // Progress bar track background (Dark: #FF1C1C1C)
+        "ProgressFill": "",                      // Progress bar active fill (Dark: #FFBDBDBD)
+        "DialogBackground": ""                   // Pop-up message & setup dialog background (Dark: #FF161616)
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    //  Example: adding another custom theme (uncomment to add "YellowTheme")
+    //  Remember to put a comma after the closing } of "Custom" above.
+    // -----------------------------------------------------------------------
+    /*
+    ,{
+      "name": "YellowTheme",
+      "basedOn": "Amber",
+      "mode": "dark",
+      "logo": "grey",
+      "colors": {
+        "PageTitle": "#E0B800",
+        "SettingLabel": "#FFD54F",
+        "LogText": "#FFD54F",
+        "FocusRing": "#FFD54F",
+        "NavItemIndicator": "#FFD54F",
+        "ToggleOnTrack": "#FFD54F",
+        "ProgressFill": "#FFD54F",
+        "RunButtonIcon": "#FFD54F",
+        "RunButtonHoverBorder": "#E0B800",
+        "ToggleActiveForeground": "#FFD54F",
+        "ToggleActiveBorder": "#FFD54F"
+      }
+    }
+    */
+  ]
+}

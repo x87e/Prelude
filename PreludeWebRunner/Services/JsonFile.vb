@@ -38,16 +38,34 @@ Public NotInheritable Class JsonFile
     End Function
 
     ''' <summary>
-    ''' Writes an object to a JSON file (indented). Writes to a temporary file first and then swaps it
-    ''' in, so a crash half-way through can never leave a corrupted settings file behind.
+    ''' Writes an object to a JSON file (indented). Writes to a unique temporary file first and then
+    ''' swaps it into place in one step, so a crash or lock mid-save can never delete or corrupt the
+    ''' existing file (and another process reading at the same moment never sees a missing file).
     ''' </summary>
     Public Shared Sub Save(Of T)(filePath As String, data As T)
-        Dim jsonBytes = ToJsonBytes(data)
+        Dim fullPath = Path.GetFullPath(filePath)
+        Dim parentFolder = Path.GetDirectoryName(fullPath)
+        If Not String.IsNullOrEmpty(parentFolder) AndAlso Not Directory.Exists(parentFolder) Then
+            Directory.CreateDirectory(parentFolder)
+        End If
 
-        Dim temporaryPath = filePath & ".tmp"
-        File.WriteAllBytes(temporaryPath, jsonBytes)
-        If File.Exists(filePath) Then File.Delete(filePath)
-        File.Move(temporaryPath, filePath)
+        Dim jsonBytes = ToJsonBytes(data)
+        Dim temporaryPath = fullPath & "." & Guid.NewGuid().ToString("N") & ".tmp"
+
+        Try
+            File.WriteAllBytes(temporaryPath, jsonBytes)
+            If Not NativeMethods.MoveFileEx(temporaryPath, fullPath,
+                                            NativeMethods.MOVEFILE_REPLACE_EXISTING Or NativeMethods.MOVEFILE_WRITE_THROUGH) Then
+                Dim win32Error As New ComponentModel.Win32Exception(Runtime.InteropServices.Marshal.GetLastWin32Error())
+                Throw New IOException("Could not save '" & fullPath & "': " & win32Error.Message, win32Error)
+            End If
+        Finally
+            Try
+                If File.Exists(temporaryPath) Then File.Delete(temporaryPath)
+            Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+                ' A leftover .tmp file is harmless if clean-up isn't allowed.
+            End Try
+        End Try
     End Sub
 
     ''' <summary>Turns an object into indented JSON text (the same format Save writes).</summary>

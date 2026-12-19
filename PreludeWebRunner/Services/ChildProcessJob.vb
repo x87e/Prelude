@@ -63,7 +63,8 @@ Public NotInheritable Class ChildProcessJob
 
             If Not NativeMethods.SetInformationJobObject(newJob, NativeMethods.JobObjectExtendedLimitInformationClass,
                                                          limits, limitsSize) Then
-                ' Without the limit the job would be useless; don't use it.
+                ' Without the limit the job would be useless; close the handle and don't use it.
+                NativeMethods.CloseHandle(newJob)
                 Return IntPtr.Zero
             End If
 
