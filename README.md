@@ -6,6 +6,10 @@ Run and manage local AI models on Windows with custom profiles and settings for 
 <br><a href="Screenshots/screenshot-ui-base.png"><img src="Screenshots/screenshot-ui-base.png" alt="UI Preview" width="720" align="center"></a>
 </p>
 
+<p align="center">Full documentation available at <a href="https://prelude.run">PRELUDE.RUN</a></p>
+
+
+
 ## About
 
 Run local language models with web access on Windows, on the CPU or GPU (Vulkan / CUDA), through a simple window around
@@ -154,5 +158,8 @@ your own override and it would hide changes you make to the built-in presets.
 <p align="center">
 <a href="Screenshots/screenshot-ui-full-dark.png"><img src="Screenshots/screenshot-ui-full-dark.png" alt="Full UI Preview" width="800" align="center"></a>
 </p>
+
+<p align="center"><br><br>Full application documentation available at <a href="https://prelude.run">PRELUDE.RUN</a></p>
+
 
 
